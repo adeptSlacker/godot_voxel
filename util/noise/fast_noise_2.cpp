@@ -86,6 +86,8 @@ int FastNoise2::get_seed() const {
 }
 
 void FastNoise2::set_noise_type(NoiseType type) {
+	// Values from scripts can be out of range; storing them would be undefined behavior.
+	ERR_FAIL_COND(static_cast<int>(type) < static_cast<int>(TYPE_OPEN_SIMPLEX_2) || static_cast<int>(type) > static_cast<int>(TYPE_CELLULAR_VALUE));
 	if (_noise_type == type) {
 		return;
 	}
@@ -125,6 +127,8 @@ void FastNoise2::set_fractal_octaves(int octaves) {
 }
 
 void FastNoise2::set_fractal_type(FractalType type) {
+	// Values from scripts can be out of range; storing them would be undefined behavior.
+	ERR_FAIL_COND(static_cast<int>(type) < static_cast<int>(FRACTAL_NONE) || static_cast<int>(type) > static_cast<int>(FRACTAL_PING_PONG));
 	if (_fractal_type == type) {
 		return;
 	}
@@ -270,6 +274,8 @@ float FastNoise2::get_remap_output_max() const {
 }
 
 void FastNoise2::set_cellular_distance_function(CellularDistanceFunction cdf) {
+	// Values from scripts can be out of range; storing them would be undefined behavior.
+	ERR_FAIL_COND(static_cast<int>(cdf) < static_cast<int>(CELLULAR_DISTANCE_EUCLIDEAN) || static_cast<int>(cdf) > static_cast<int>(CELLULAR_DISTANCE_MAX_AXIS));
 	if (cdf == _cellular_distance_function) {
 		return;
 	}
@@ -282,6 +288,8 @@ FastNoise2::CellularDistanceFunction FastNoise2::get_cellular_distance_function(
 }
 
 void FastNoise2::set_cellular_return_type(CellularReturnType rt) {
+	// Values from scripts can be out of range; storing them would be undefined behavior.
+	ERR_FAIL_COND(static_cast<int>(rt) < static_cast<int>(CELLULAR_RETURN_INDEX_0) || static_cast<int>(rt) > static_cast<int>(CELLULAR_RETURN_INDEX_0_DIV_1));
 	if (_cellular_return_type == rt) {
 		return;
 	}

@@ -29,6 +29,8 @@ ZN_FastNoiseLite::ZN_FastNoiseLite() {
 }
 
 void ZN_FastNoiseLite::set_noise_type(NoiseType type) {
+	// Values from scripts can be out of range; storing them would be undefined behavior.
+	ERR_FAIL_COND(static_cast<int>(type) < static_cast<int>(TYPE_OPEN_SIMPLEX_2) || static_cast<int>(type) > static_cast<int>(TYPE_VALUE));
 	if (_noise_type == type) {
 		return;
 	}
@@ -93,6 +95,8 @@ Ref<ZN_FastNoiseLiteGradient> ZN_FastNoiseLite::get_warp_noise() const {
 }
 
 void ZN_FastNoiseLite::set_fractal_type(FractalType type) {
+	// Values from scripts can be out of range; storing them would be undefined behavior.
+	ERR_FAIL_COND(static_cast<int>(type) < static_cast<int>(FRACTAL_NONE) || static_cast<int>(type) > static_cast<int>(FRACTAL_PING_PONG));
 	if (_fractal_type == type) {
 		return;
 	}
@@ -175,6 +179,8 @@ float ZN_FastNoiseLite::get_fractal_weighted_strength() const {
 }
 
 void ZN_FastNoiseLite::set_cellular_distance_function(CellularDistanceFunction cdf) {
+	// Values from scripts can be out of range; storing them would be undefined behavior.
+	ERR_FAIL_COND(static_cast<int>(cdf) < static_cast<int>(CELLULAR_DISTANCE_EUCLIDEAN) || static_cast<int>(cdf) > static_cast<int>(CELLULAR_DISTANCE_HYBRID));
 	if (cdf == _cellular_distance_function) {
 		return;
 	}
@@ -188,6 +194,8 @@ ZN_FastNoiseLite::CellularDistanceFunction ZN_FastNoiseLite::get_cellular_distan
 }
 
 void ZN_FastNoiseLite::set_cellular_return_type(CellularReturnType rt) {
+	// Values from scripts can be out of range; storing them would be undefined behavior.
+	ERR_FAIL_COND(static_cast<int>(rt) < static_cast<int>(CELLULAR_RETURN_CELL_VALUE) || static_cast<int>(rt) > static_cast<int>(CELLULAR_RETURN_DISTANCE_2_DIV));
 	if (_cellular_return_type == rt) {
 		return;
 	}
@@ -215,6 +223,8 @@ float ZN_FastNoiseLite::get_cellular_jitter() const {
 }
 
 void ZN_FastNoiseLite::set_rotation_type_3d(RotationType3D type) {
+	// Values from scripts can be out of range; storing them would be undefined behavior.
+	ERR_FAIL_COND(static_cast<int>(type) < static_cast<int>(ROTATION_3D_NONE) || static_cast<int>(type) > static_cast<int>(ROTATION_3D_IMPROVE_XZ_PLANES));
 	if (_rotation_type_3d == type) {
 		return;
 	}
