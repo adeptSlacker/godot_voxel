@@ -20,6 +20,7 @@ jobs:
     name: ${{matrix.name}} ${{matrix.arch}}
 
     strategy:
+      fail-fast: false
       matrix:
         arch: [x86_64, arm64]
         target: [editor, template_release]
@@ -75,13 +76,29 @@ jobs:
 
       # macOS builds depend on Vulkan SDK
       - name: Setup Vulkan SDK
+        id: vulkan-sdk
         run: |
           sh misc/scripts/install_vulkan_sdk_macos.sh
+          # Newer Vulkan SDKs moved MoltenVK.xcframework and may not ship a static
+          # library for every architecture, which Godot's auto-detection misses.
+          # Point SCons at the framework when it has a static lib for this arch,
+          # otherwise load Vulkan at runtime through volk instead of linking MoltenVK.
+          arch_dir="macos-${{matrix.arch}}"
+          lib=$(find "$HOME/VulkanSDK" -path "*MoltenVK.xcframework/*/libMoltenVK.a" 2>/dev/null \
+            | grep -E "/(macos-arm64_x86_64|$arch_dir)/libMoltenVK.a$" | head -n 1 || true)
+          if [ -n "$lib" ]; then
+            fw=$(dirname "$(dirname "$lib")")
+            echo "MoltenVK static library found: $lib"
+            echo "VULKAN_FLAGS=vulkan_sdk_path=$fw" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No static MoltenVK for ${{matrix.arch}} in the Vulkan SDK, building with use_volk=yes."
+            echo "VULKAN_FLAGS=use_volk=yes" >> "$GITHUB_OUTPUT"
+          fi
 
       # We should always be explicit with our flags usage here since it's gonna be sure to always set those flags
       - name: Compilation
         run: |
-          scons arch=${{matrix.arch}} verbose=yes warnings=extra werror=yes strict_checks=yes platform=macos tests=no target=${{matrix.target}} dev_build=no production=yes "cache_path=${{github.workspace}}/.scons_cache/" cache_limit=${{env.SCONS_CACHE_LIMIT_GB}}
+          scons arch=${{matrix.arch}} verbose=yes warnings=extra werror=yes strict_checks=yes platform=macos tests=no target=${{matrix.target}} dev_build=no production=yes ${{ steps.vulkan-sdk.outputs.VULKAN_FLAGS }} "cache_path=${{github.workspace}}/.scons_cache/" cache_limit=${{env.SCONS_CACHE_LIMIT_GB}}
           
       # Make build available
       - uses: actions/upload-artifact@v4
