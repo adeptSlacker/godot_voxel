@@ -20,7 +20,6 @@ jobs:
     name: ${{matrix.name}} ${{matrix.arch}}
 
     strategy:
-      fail-fast: false
       matrix:
         arch: [x86_64, arm64]
         target: [editor, template_release]
@@ -74,31 +73,27 @@ jobs:
           python --version
           scons --version
 
-      # macOS builds depend on Vulkan SDK
-      - name: Setup Vulkan SDK
+      # macOS builds link MoltenVK statically. Vulkan SDK 1.4.370+ no longer ships the static library, so take it
+      # from MoltenVK's own release instead.
+      - name: Setup MoltenVK
         id: vulkan-sdk
         run: |
-          sh misc/scripts/install_vulkan_sdk_macos.sh
-          # Newer Vulkan SDKs moved MoltenVK.xcframework and may not ship a static
-          # library for every architecture, which Godot's auto-detection misses.
-          # Point SCons at the framework when it has a static lib for this arch,
-          # otherwise load Vulkan at runtime through volk instead of linking MoltenVK.
-          arch_dir="macos-${{matrix.arch}}"
-          lib=$(find "$HOME/VulkanSDK" -path "*MoltenVK.xcframework/*/libMoltenVK.a" 2>/dev/null \
-            | grep -E "/(macos-arm64_x86_64|$arch_dir)/libMoltenVK.a$" | head -n 1 || true)
-          if [ -n "$lib" ]; then
-            fw=$(dirname "$(dirname "$lib")")
-            echo "MoltenVK static library found: $lib"
-            echo "VULKAN_FLAGS=vulkan_sdk_path=$fw" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::No static MoltenVK for ${{matrix.arch}} in the Vulkan SDK, building with use_volk=yes."
-            echo "VULKAN_FLAGS=use_volk=yes" >> "$GITHUB_OUTPUT"
+          curl -fsSL "https://github.com/KhronosGroup/MoltenVK/releases/latest/download/MoltenVK-macos.tar" -o "$RUNNER_TEMP/MoltenVK-macos.tar"
+          mkdir -p "$RUNNER_TEMP/moltenvk"
+          tar -xf "$RUNNER_TEMP/MoltenVK-macos.tar" -C "$RUNNER_TEMP/moltenvk"
+          mvk_lib=$(find "$RUNNER_TEMP/moltenvk" -name libMoltenVK.a -path "*MoltenVK.xcframework/macos-arm64_x86_64/*" | head -n 1)
+          if [ -z "$mvk_lib" ]; then
+            find "$RUNNER_TEMP/moltenvk" -maxdepth 5
+            echo "::error::libMoltenVK.a not found in the MoltenVK release"
+            exit 1
           fi
+          echo "Using MoltenVK from $mvk_lib"
+          echo "MVK_XCFRAMEWORK=$(dirname "$(dirname "$mvk_lib")")" >> "$GITHUB_OUTPUT"
 
       # We should always be explicit with our flags usage here since it's gonna be sure to always set those flags
       - name: Compilation
         run: |
-          scons arch=${{matrix.arch}} verbose=yes warnings=extra werror=yes strict_checks=yes platform=macos tests=no target=${{matrix.target}} dev_build=no production=yes ${{ steps.vulkan-sdk.outputs.VULKAN_FLAGS }} "cache_path=${{github.workspace}}/.scons_cache/" cache_limit=${{env.SCONS_CACHE_LIMIT_GB}}
+          scons arch=${{matrix.arch}} verbose=yes warnings=extra werror=yes strict_checks=yes platform=macos tests=no target=${{matrix.target}} dev_build=no production=yes "vulkan_sdk_path=${{ steps.vulkan-sdk.outputs.MVK_XCFRAMEWORK }}" "cache_path=${{github.workspace}}/.scons_cache/" cache_limit=${{env.SCONS_CACHE_LIMIT_GB}}
           
       # Make build available
       - uses: actions/upload-artifact@v4
@@ -155,8 +150,8 @@ jobs:
       - name: Create editor .app bundle
         run: | 
           cp -r misc/dist/macos_tools.app ./macos_editor.app
-          # Godot 4.8 ships per-arch Info_<arch>.plist files next to Info.plist in the
-          # template; codesign rejects them as unsigned subcomponents of the bundle.
+          # Godot 4.8 ships per-architecture plists next to Info.plist. They are unsealed files that codesign rejects,
+          # and a universal bundle only needs Info.plist.
           rm -f macos_editor.app/Contents/Info_*.plist
           mkdir -p macos_editor.app/Contents/MacOS
           cp bin/godot.macos.editor.universal macos_editor.app/Contents/MacOS/Godot
