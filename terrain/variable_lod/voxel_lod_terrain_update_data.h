@@ -313,7 +313,14 @@ struct VoxelLodTerrainUpdateData {
 	struct RefinementState {
 		// Nodes allowed to split below `Settings::refinement_lod`, built from edited LOD 0 blocks.
 		RefinementMask mask;
-		// Set when edits or settings may have changed the mask.
+		// Mesh block positions of LOD 0 known to contain edited voxels. Grows with edits and with edited blocks loaded
+		// from the stream, so the mask also covers edits that are only loaded when viewers come close.
+		StdUnorderedSet<Vector3i> edited_lod0_mesh_blocks;
+		// LOD 0 data blocks that were edited or loaded from the stream since the last update. Written by the main
+		// thread and the update task.
+		StdVector<Vector3i> new_edited_lod0_data_blocks;
+		BinaryMutex new_edited_lod0_data_blocks_mutex;
+		// Set when settings changed, so edited blocks are listed again from loaded data.
 		bool mask_dirty = true;
 		// The full load of the stream adds edited blocks, so the mask is rebuilt when it completes.
 		bool mask_built_after_full_load = false;

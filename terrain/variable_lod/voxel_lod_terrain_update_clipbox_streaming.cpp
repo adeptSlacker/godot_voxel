@@ -142,6 +142,106 @@ unsigned int get_effective_refinement_lod(const VoxelLodTerrainUpdateData::Setti
 	return math::min(static_cast<unsigned int>(settings.refinement_lod), lod_count - 1);
 }
 
+// Computes mesh boxes of a viewer, from LOD 0 to the last LOD
+void compute_mesh_boxes(
+		FixedArray<Box3i, constants::MAX_LOD> &boxes,
+		const VoxelLodTerrainUpdateData::PairedViewer::State &viewer_state,
+		const VoxelLodTerrainUpdateData::Settings &volume_settings,
+		unsigned int lod_count,
+		const Box3i volume_bounds_in_voxels,
+		int lod0_distance_in_mesh_chunks,
+		int lodn_distance_in_mesh_chunks
+) {
+	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+		const int lod_mesh_block_size_po2 = volume_settings.mesh_block_size_po2 + lod_index;
+		const int lod_mesh_block_size = 1 << lod_mesh_block_size_po2;
+
+		const Vector3i ld = get_relative_lod_distance_in_chunks(
+				lod_index,
+				lod_count,
+				lod0_distance_in_mesh_chunks,
+				lodn_distance_in_mesh_chunks,
+				lod_mesh_block_size,
+				Vector3i(
+						viewer_state.view_distance_voxels.horizontal,
+						viewer_state.view_distance_voxels.vertical,
+						viewer_state.view_distance_voxels.horizontal
+				)
+		);
+
+		// Box3i new_mesh_box = get_lod_box_in_chunks(
+		// 		viewer_state.local_position_voxels, ld, volume_settings.mesh_block_size_po2, lod_index);
+
+		// Make min and max coordinates even in child LODs, to respect subdivision rule.
+		// Root LOD doesn't need to respect that.
+		const bool even_coordinates_required = (lod_index != lod_count - 1);
+
+		Box3i new_mesh_box = get_base_box_in_chunks(
+				viewer_state.local_position_voxels,
+				// Making sure that distance is a multiple of chunk size, for consistent box size
+				ld * lod_mesh_block_size,
+				lod_mesh_block_size,
+				even_coordinates_required
+		);
+
+		if (lod_index > 0) {
+			const Box3i &child_box = boxes[lod_index - 1];
+			new_mesh_box = enforce_neighboring_rule(new_mesh_box, child_box, even_coordinates_required);
+		}
+
+		boxes[lod_index] = new_mesh_box;
+	}
+
+	// Clip all mesh boxes in a second pass, because `enforce_neighboring_rule` depends on the child LOD box
+	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+		const int lod_mesh_block_size_po2 = volume_settings.mesh_block_size_po2 + lod_index;
+		const int lod_mesh_block_size = 1 << lod_mesh_block_size_po2;
+		const Box3i volume_bounds_in_mesh_blocks = volume_bounds_in_voxels.downscaled(lod_mesh_block_size);
+
+		Box3i &box = boxes[lod_index];
+		box.clip(volume_bounds_in_mesh_blocks);
+	}
+}
+
+// Below the refinement LOD, mesh boxes extend as far as refined blocks may split, as long as they stay within their
+// parent box. Only blocks the refinement mask allows are viewed in them, so this doesn't change the parent boxes.
+// Like with octree streaming, refined blocks can't appear further than the refinement LOD reaches.
+void extend_mesh_boxes_for_refinement(
+		FixedArray<Box3i, constants::MAX_LOD> &boxes,
+		const VoxelLodTerrainUpdateData::PairedViewer::State &viewer_state,
+		const VoxelLodTerrainUpdateData::Settings &volume_settings,
+		unsigned int lod_count,
+		const Box3i volume_bounds_in_voxels,
+		unsigned int refinement_lod,
+		int refinement_lod0_distance_in_mesh_chunks,
+		int lodn_distance_in_mesh_chunks
+) {
+	FixedArray<Box3i, constants::MAX_LOD> refined_boxes;
+	compute_mesh_boxes(
+			refined_boxes,
+			viewer_state,
+			volume_settings,
+			lod_count,
+			volume_bounds_in_voxels,
+			refinement_lod0_distance_in_mesh_chunks,
+			lodn_distance_in_mesh_chunks
+	);
+
+	for (int lod_index = static_cast<int>(refinement_lod) - 1; lod_index >= 0; --lod_index) {
+		const Box3i &parent_box = boxes[lod_index + 1];
+		// Keep one parent block between the edge of the parent box and this box, for the neighboring rule.
+		// Positions and sizes stay even for the subdivision rule.
+		const Box3i limit = Box3i(parent_box.position * 2, parent_box.size * 2).padded(-2);
+		if (!Vector3iUtil::is_valid_size(limit.size)) {
+			continue;
+		}
+		Box3i box = refined_boxes[lod_index].clipped(limit);
+		// The refined distance is at least the regular one, so this should only grow the box
+		box.merge_with(boxes[lod_index]);
+		boxes[lod_index] = box;
+	}
+}
+
 void process_viewers(
 		VoxelLodTerrainUpdateData::ClipboxStreamingState &cs,
 		const VoxelLodTerrainUpdateData::Settings &volume_settings,
@@ -276,55 +376,30 @@ void process_viewers(
 		if (paired_viewer.state.requires_collisions || paired_viewer.state.requires_visuals) {
 			// Meshes are required
 
-			for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
-				const int lod_mesh_block_size_po2 = volume_settings.mesh_block_size_po2 + lod_index;
-				const int lod_mesh_block_size = 1 << lod_mesh_block_size_po2;
+			compute_mesh_boxes(
+					paired_viewer.state.mesh_box_per_lod,
+					paired_viewer.state,
+					volume_settings,
+					lod_count,
+					volume_bounds_in_voxels,
+					lod0_distance_in_mesh_chunks,
+					lodn_distance_in_mesh_chunks
+			);
 
-				const Vector3i ld = get_relative_lod_distance_in_chunks(
-						lod_index,
+			// Data boxes don't change with refinement
+			const FixedArray<Box3i, constants::MAX_LOD> data_mesh_boxes = paired_viewer.state.mesh_box_per_lod;
+
+			if (refinement_lod > 0) {
+				extend_mesh_boxes_for_refinement(
+						paired_viewer.state.mesh_box_per_lod,
+						paired_viewer.state,
+						volume_settings,
 						lod_count,
-						lod_index < refinement_lod ? refinement_lod0_distance_in_mesh_chunks
-												   : lod0_distance_in_mesh_chunks,
-						lodn_distance_in_mesh_chunks,
-						lod_mesh_block_size,
-						Vector3i(
-								paired_viewer.state.view_distance_voxels.horizontal,
-								paired_viewer.state.view_distance_voxels.vertical,
-								paired_viewer.state.view_distance_voxels.horizontal
-						)
+						volume_bounds_in_voxels,
+						refinement_lod,
+						refinement_lod0_distance_in_mesh_chunks,
+						lodn_distance_in_mesh_chunks
 				);
-
-				// Box3i new_mesh_box = get_lod_box_in_chunks(
-				// 		paired_viewer.state.local_position_voxels, ld, volume_settings.mesh_block_size_po2, lod_index);
-
-				// Make min and max coordinates even in child LODs, to respect subdivision rule.
-				// Root LOD doesn't need to respect that.
-				const bool even_coordinates_required = (lod_index != lod_count - 1);
-
-				Box3i new_mesh_box = get_base_box_in_chunks(
-						paired_viewer.state.local_position_voxels,
-						// Making sure that distance is a multiple of chunk size, for consistent box size
-						ld * lod_mesh_block_size,
-						lod_mesh_block_size,
-						even_coordinates_required
-				);
-
-				if (lod_index > 0) {
-					const Box3i &child_box = paired_viewer.state.mesh_box_per_lod[lod_index - 1];
-					new_mesh_box = enforce_neighboring_rule(new_mesh_box, child_box, even_coordinates_required);
-				}
-
-				paired_viewer.state.mesh_box_per_lod[lod_index] = new_mesh_box;
-			}
-
-			// Clip all mesh boxes in a second pass, because `enforce_neighboring_rule` depends on the child LOD box
-			for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
-				const int lod_mesh_block_size_po2 = volume_settings.mesh_block_size_po2 + lod_index;
-				const int lod_mesh_block_size = 1 << lod_mesh_block_size_po2;
-				const Box3i volume_bounds_in_mesh_blocks = volume_bounds_in_voxels.downscaled(lod_mesh_block_size);
-
-				Box3i &box = paired_viewer.state.mesh_box_per_lod[lod_index];
-				box.clip(volume_bounds_in_mesh_blocks);
 			}
 
 			// TODO We should have a flag server side to force data boxes to be based on mesh boxes, even though the
@@ -353,7 +428,7 @@ void process_viewers(
 				// 				.padded(1)
 				// 				.clipped(volume_bounds_in_data_blocks);
 
-				const Box3i &mesh_box = paired_viewer.state.mesh_box_per_lod[lod_index];
+				const Box3i &mesh_box = data_mesh_boxes[lod_index];
 
 				const Box3i data_box =
 						Box3i(mesh_box.position * mesh_to_data_factor, mesh_box.size * mesh_to_data_factor)
@@ -497,6 +572,79 @@ void unreference_data_block_from_loading_lists(
 	}
 }
 
+// Views data blocks in the boxes that `for_each_box(f)` passes to `f`, and requests loading those that are missing.
+template <typename FBoxes>
+void view_data_boxes(
+		VoxelData &data,
+		VoxelLodTerrainUpdateData::Lod &lod,
+		unsigned int lod_index,
+		FBoxes for_each_box,
+		StdVector<VoxelLodTerrainUpdateData::BlockToLoad> &data_blocks_to_load
+) {
+	static thread_local StdVector<Vector3i> tls_missing_blocks;
+	tls_missing_blocks.clear();
+
+	for_each_box([&data, lod_index](Box3i box_to_load) {
+		data.view_area(box_to_load, lod_index, &tls_missing_blocks, nullptr, nullptr);
+	});
+
+	if (tls_missing_blocks.size() > 0) {
+		ZN_PROFILE_SCOPE_NAMED("Add loading blocks");
+		MutexLock mlock(lod.loading_blocks_mutex);
+		for (const Vector3i bpos : tls_missing_blocks) {
+			add_loading_block(lod, bpos, lod_index, data_blocks_to_load);
+		}
+	}
+}
+
+// Unviews data blocks in the boxes that `for_each_box(f)` passes to `f`. Blocks no longer viewed are unloaded, and
+// loading is cancelled for missing blocks no longer viewed.
+template <typename FBoxes>
+void unview_data_boxes(
+		VoxelData &data,
+		VoxelLodTerrainUpdateData::Lod &lod,
+		unsigned int lod_index,
+		FBoxes for_each_box,
+		StdVector<VoxelData::BlockToSave> *blocks_to_save,
+		StdVector<VoxelLodTerrainUpdateData::BlockToLoad> &data_blocks_to_load
+) {
+	static thread_local StdVector<Vector3i> tls_missing_blocks;
+	static thread_local StdVector<Vector3i> tls_found_blocks_positions;
+	tls_missing_blocks.clear();
+	tls_found_blocks_positions.clear();
+
+	const unsigned int to_save_index0 = blocks_to_save != nullptr ? blocks_to_save->size() : 0;
+
+	for_each_box([&data, blocks_to_save, lod_index](Box3i box_to_remove) {
+		data.unview_area(box_to_remove, lod_index, &tls_found_blocks_positions, &tls_missing_blocks, blocks_to_save);
+	});
+
+	if (blocks_to_save != nullptr && blocks_to_save->size() > to_save_index0) {
+		add_unloaded_saving_blocks(lod, to_span(*blocks_to_save).sub(to_save_index0));
+	}
+
+	// Remove loading blocks regardless of refcount (those were loaded and had their refcount reach
+	// zero)
+	if (tls_found_blocks_positions.size() > 0) {
+		MutexLock mlock(lod.loading_blocks_mutex);
+		for (const Vector3i bpos : tls_found_blocks_positions) {
+			// emit_data_block_unloaded(bpos);
+
+			// TODO If they were loaded, why would they be in loading blocks?
+			// Maybe to make sure they are not in here regardless
+			lod.loading_blocks.erase(bpos);
+		}
+	}
+
+	// Remove refcount from loading blocks, and cancel loading if it reaches zero
+	if (tls_missing_blocks.size() > 0) {
+		MutexLock mlock(lod.loading_blocks_mutex);
+		for (const Vector3i bpos : tls_missing_blocks) {
+			unreference_data_block_from_loading_lists(lod.loading_blocks, data_blocks_to_load, bpos, lod_index);
+		}
+	}
+}
+
 void process_data_blocks_sliding_box(
 		VoxelLodTerrainUpdateData::State &state,
 		VoxelData &data,
@@ -521,9 +669,6 @@ void process_data_blocks_sliding_box(
 	// const int lod_distance_in_data_chunks = lod_distance_in_mesh_chunks * mesh_to_data_factor
 	// 		// To account for the fact meshes need neighbor data chunks
 	// 		+ 1;
-
-	static thread_local StdVector<Vector3i> tls_missing_blocks;
-	static thread_local StdVector<Vector3i> tls_found_blocks_positions;
 
 #ifdef DEV_ENABLED
 	Box3i debug_parent_box;
@@ -573,65 +718,24 @@ void process_data_blocks_sliding_box(
 			if (prev_data_box != new_data_box) {
 				// Detect blocks to load.
 				if (can_load) {
-					tls_missing_blocks.clear();
-
-					new_data_box.difference(prev_data_box, [&data, lod_index](Box3i box_to_load) {
-						data.view_area(box_to_load, lod_index, &tls_missing_blocks, nullptr, nullptr);
-					});
-
-					{
-						ZN_PROFILE_SCOPE_NAMED("Add loading blocks");
-						MutexLock mlock(lod.loading_blocks_mutex);
-						for (const Vector3i bpos : tls_missing_blocks) {
-							add_loading_block(lod, bpos, lod_index, data_blocks_to_load);
-						}
-					}
+					view_data_boxes(
+							data,
+							lod,
+							lod_index,
+							[&new_data_box, &prev_data_box](auto f) { new_data_box.difference(prev_data_box, f); },
+							data_blocks_to_load
+					);
 				}
 
 				// Detect blocks to unload
-				{
-					tls_missing_blocks.clear();
-					tls_found_blocks_positions.clear();
-
-					const unsigned int to_save_index0 = blocks_to_save != nullptr ? blocks_to_save->size() : 0;
-
-					prev_data_box.difference(new_data_box, [&data, blocks_to_save, lod_index](Box3i box_to_remove) {
-						data.unview_area(
-								box_to_remove,
-								lod_index,
-								&tls_found_blocks_positions,
-								&tls_missing_blocks,
-								blocks_to_save
-						);
-					});
-
-					if (blocks_to_save != nullptr && blocks_to_save->size() > to_save_index0) {
-						add_unloaded_saving_blocks(lod, to_span(*blocks_to_save).sub(to_save_index0));
-					}
-
-					// Remove loading blocks regardless of refcount (those were loaded and had their refcount reach
-					// zero)
-					if (tls_found_blocks_positions.size() > 0) {
-						MutexLock mlock(lod.loading_blocks_mutex);
-						for (const Vector3i bpos : tls_found_blocks_positions) {
-							// emit_data_block_unloaded(bpos);
-
-							// TODO If they were loaded, why would they be in loading blocks?
-							// Maybe to make sure they are not in here regardless
-							lod.loading_blocks.erase(bpos);
-						}
-					}
-
-					// Remove refcount from loading blocks, and cancel loading if it reaches zero
-					if (tls_missing_blocks.size() > 0) {
-						MutexLock mlock(lod.loading_blocks_mutex);
-						for (const Vector3i bpos : tls_missing_blocks) {
-							unreference_data_block_from_loading_lists(
-									lod.loading_blocks, data_blocks_to_load, bpos, lod_index
-							);
-						}
-					}
-				}
+				unview_data_boxes(
+						data,
+						lod,
+						lod_index,
+						[&new_data_box, &prev_data_box](auto f) { prev_data_box.difference(new_data_box, f); },
+						blocks_to_save,
+						data_blocks_to_load
+				);
 			}
 
 			// Turned this off because I don't remember why I added it. Keeping it in case a bug occurs that could
@@ -763,6 +867,71 @@ void for_each_allowed_mesh_block_in_box(const Box3i box, unsigned int lod_index,
 	});
 }
 
+// In streaming mode, data boxes below the refinement LOD only cover what they would without refinement. Refined mesh
+// blocks beyond them view the data they need to be meshed, so data far from viewers only loads where it was edited.
+struct RefinedDataViews {
+	VoxelData &data;
+	StdVector<VoxelData::BlockToSave> *blocks_to_save;
+	StdVector<VoxelLodTerrainUpdateData::BlockToLoad> &blocks_to_load;
+	int mesh_to_data_factor;
+};
+
+// Data blocks a mesh block needs to be meshed
+inline Box3i get_mesh_block_data_box(Vector3i mesh_bpos, int mesh_to_data_factor, const Box3i &bounds_in_data_blocks) {
+	return Box3i(mesh_bpos * mesh_to_data_factor, Vector3iUtil::create(mesh_to_data_factor))
+			.padded(1)
+			.clipped(bounds_in_data_blocks);
+}
+
+void view_refined_data(
+		RefinedDataViews &refined_data,
+		VoxelLodTerrainUpdateData::Lod &lod,
+		unsigned int lod_index,
+		Span<const Vector3i> mesh_blocks
+) {
+	if (mesh_blocks.size() == 0) {
+		return;
+	}
+	const Box3i bounds_in_data_blocks =
+			refined_data.data.get_bounds().downscaled(refined_data.data.get_block_size() << lod_index);
+	view_data_boxes(
+			refined_data.data,
+			lod,
+			lod_index,
+			[&refined_data, mesh_blocks, &bounds_in_data_blocks](auto f) {
+				for (const Vector3i bpos : mesh_blocks) {
+					f(get_mesh_block_data_box(bpos, refined_data.mesh_to_data_factor, bounds_in_data_blocks));
+				}
+			},
+			refined_data.blocks_to_load
+	);
+}
+
+void unview_refined_data(
+		RefinedDataViews &refined_data,
+		VoxelLodTerrainUpdateData::Lod &lod,
+		unsigned int lod_index,
+		Span<const Vector3i> mesh_blocks
+) {
+	if (mesh_blocks.size() == 0) {
+		return;
+	}
+	const Box3i bounds_in_data_blocks =
+			refined_data.data.get_bounds().downscaled(refined_data.data.get_block_size() << lod_index);
+	unview_data_boxes(
+			refined_data.data,
+			lod,
+			lod_index,
+			[&refined_data, mesh_blocks, &bounds_in_data_blocks](auto f) {
+				for (const Vector3i bpos : mesh_blocks) {
+					f(get_mesh_block_data_box(bpos, refined_data.mesh_to_data_factor, bounds_in_data_blocks));
+				}
+			},
+			refined_data.blocks_to_save,
+			refined_data.blocks_to_load
+	);
+}
+
 void view_mesh_block(
 		const Vector3i bpos,
 		VoxelLodTerrainUpdateData::Lod &lod,
@@ -856,36 +1025,47 @@ void view_mesh_box(
 		const VoxelData &voxel_data,
 		bool require_visuals,
 		bool require_collisions,
-		const RefinementFilter &refinement_filter
+		const RefinementFilter &refinement_filter,
+		RefinedDataViews *refined_data
 ) {
 	ZN_PROFILE_SCOPE();
 	const Box3i bounds_in_data_blocks = voxel_data.get_bounds().downscaled(voxel_data.get_block_size() << lod_index);
 
-	for_each_allowed_mesh_block_in_box(
-			box_to_add,
-			lod_index,
-			refinement_filter,
-			[&lod,
-			 is_full_load_mode,
-			 mesh_to_data_factor,
-			 &voxel_data,
-			 lod_index,
-			 require_visuals,
-			 require_collisions,
-			 &bounds_in_data_blocks](Vector3i bpos) {
-				view_mesh_block(
-						bpos,
-						lod,
-						lod_index,
-						is_full_load_mode,
-						mesh_to_data_factor,
-						voxel_data,
-						require_visuals,
-						require_collisions,
-						bounds_in_data_blocks
-				);
-			}
-	);
+	auto view = [&lod,
+				 is_full_load_mode,
+				 mesh_to_data_factor,
+				 &voxel_data,
+				 lod_index,
+				 require_visuals,
+				 require_collisions,
+				 &bounds_in_data_blocks](Vector3i bpos) {
+		view_mesh_block(
+				bpos,
+				lod,
+				lod_index,
+				is_full_load_mode,
+				mesh_to_data_factor,
+				voxel_data,
+				require_visuals,
+				require_collisions,
+				bounds_in_data_blocks
+		);
+	};
+
+	if (refined_data != nullptr && refinement_filter.is_filtered(lod_index)) {
+		static thread_local StdVector<Vector3i> tls_mesh_blocks;
+		tls_mesh_blocks.clear();
+		for_each_allowed_mesh_block_in_box(box_to_add, lod_index, refinement_filter, [](Vector3i bpos) {
+			tls_mesh_blocks.push_back(bpos);
+		});
+		// Data first, so meshes whose data is already loaded can be scheduled right away
+		view_refined_data(*refined_data, lod, lod_index, to_span(tls_mesh_blocks));
+		for (const Vector3i bpos : tls_mesh_blocks) {
+			view(bpos);
+		}
+	} else {
+		for_each_allowed_mesh_block_in_box(box_to_add, lod_index, refinement_filter, view);
+	}
 }
 
 void unview_mesh_block(
@@ -1055,19 +1235,29 @@ void unview_mesh_box(
 		VoxelLodTerrainUpdateData::State &state,
 		bool visual_flag,
 		bool collision_flag,
-		const RefinementFilter &refinement_filter
+		const RefinementFilter &refinement_filter,
+		RefinedDataViews *refined_data
 ) {
 	ZN_PROFILE_SCOPE();
 	ZN_ASSERT_RETURN(collision_flag || visual_flag);
 
-	for_each_allowed_mesh_block_in_box(
-			out_of_range_box,
-			lod_index,
-			refinement_filter,
-			[&lod, visual_flag, collision_flag](Vector3i bpos) { //
-				unview_mesh_block(bpos, lod, visual_flag, collision_flag);
-			}
-	);
+	auto unview = [&lod, visual_flag, collision_flag](Vector3i bpos) { //
+		unview_mesh_block(bpos, lod, visual_flag, collision_flag);
+	};
+
+	if (refined_data != nullptr && refinement_filter.is_filtered(lod_index)) {
+		static thread_local StdVector<Vector3i> tls_mesh_blocks;
+		tls_mesh_blocks.clear();
+		for_each_allowed_mesh_block_in_box(out_of_range_box, lod_index, refinement_filter, [](Vector3i bpos) {
+			tls_mesh_blocks.push_back(bpos);
+		});
+		unview_refined_data(*refined_data, lod, lod_index, to_span(tls_mesh_blocks));
+		for (const Vector3i bpos : tls_mesh_blocks) {
+			unview(bpos);
+		}
+	} else {
+		for_each_allowed_mesh_block_in_box(out_of_range_box, lod_index, refinement_filter, unview);
+	}
 
 	// Immediately show parent when children are removed.
 	// This is a cheap approach as the parent mesh will be available most of the time.
@@ -1108,7 +1298,8 @@ void process_viewer_mesh_blocks_sliding_box(
 		bool is_full_load_mode,
 		int mesh_to_data_factor,
 		const VoxelData &data,
-		const RefinementFilter &refinement_filter
+		const RefinementFilter &refinement_filter,
+		RefinedDataViews *refined_data
 ) {
 	ZN_PROFILE_SCOPE();
 
@@ -1173,7 +1364,8 @@ void process_viewer_mesh_blocks_sliding_box(
 							data,
 							paired_viewer.state.requires_visuals,
 							paired_viewer.state.requires_collisions,
-							refinement_filter
+							refinement_filter,
+							refined_data
 					);
 				}
 			}
@@ -1193,7 +1385,8 @@ void process_viewer_mesh_blocks_sliding_box(
 							// Use previous state because old boxes were loaded because of them
 							paired_viewer.prev_state.requires_visuals,
 							paired_viewer.prev_state.requires_collisions,
-							refinement_filter
+							refinement_filter,
+							refined_data
 					);
 				}
 			}
@@ -1218,11 +1411,13 @@ void process_viewer_mesh_blocks_sliding_box(
 							data,
 							false,
 							true,
-							refinement_filter
+							refinement_filter,
+							// Data is viewed by blocks entering and leaving boxes, whatever the flags
+							nullptr
 					);
 				} else {
 					// Remove refcount to just collisions
-					unview_mesh_box(box, lod, lod_index, lod_count, state, false, true, refinement_filter);
+					unview_mesh_box(box, lod, lod_index, lod_count, state, false, true, refinement_filter, nullptr);
 				}
 			}
 
@@ -1238,10 +1433,11 @@ void process_viewer_mesh_blocks_sliding_box(
 							data,
 							true,
 							false,
-							refinement_filter
+							refinement_filter,
+							nullptr
 					);
 				} else {
-					unview_mesh_box(box, lod, lod_index, lod_count, state, true, false, refinement_filter);
+					unview_mesh_box(box, lod, lod_index, lod_count, state, true, false, refinement_filter, nullptr);
 				}
 			}
 		}
@@ -1266,7 +1462,8 @@ void process_refinement_changes(
 		bool is_full_load_mode,
 		bool can_load,
 		const VoxelData &data,
-		int data_block_size
+		int data_block_size,
+		RefinedDataViews *refined_data
 ) {
 	VoxelLodTerrainUpdateData::ClipboxStreamingState &cs = state.clipbox_streaming;
 	const VoxelLodTerrainUpdateData::RefinementState &refinement = state.refinement;
@@ -1361,6 +1558,9 @@ void process_refinement_changes(
 			RWLockWrite wlock(lod.mesh_map_state.map_lock);
 
 			if (can_load) {
+				if (refined_data != nullptr) {
+					view_refined_data(*refined_data, lod, lod_index, to_span(tls_blocks_to_view));
+				}
 				const Box3i bounds_in_data_blocks = data.get_bounds().downscaled(data.get_block_size() << lod_index);
 				for (const Vector3i bpos : tls_blocks_to_view) {
 					view_mesh_block(
@@ -1378,6 +1578,9 @@ void process_refinement_changes(
 			}
 
 			if (tls_blocks_to_unview.size() > 0) {
+				if (refined_data != nullptr) {
+					unview_refined_data(*refined_data, lod, lod_index, to_span(tls_blocks_to_unview));
+				}
 				tls_parents_to_show.clear();
 				for (const Vector3i bpos : tls_blocks_to_unview) {
 					unview_mesh_block(bpos, lod, viewer_state.requires_visuals, viewer_state.requires_collisions);
@@ -1414,7 +1617,8 @@ void process_mesh_blocks_sliding_box(
 		bool is_full_load_mode,
 		bool can_load,
 		const VoxelData &data,
-		int data_block_size
+		int data_block_size,
+		RefinedDataViews *refined_data
 ) {
 	ZN_PROFILE_SCOPE();
 
@@ -1443,7 +1647,8 @@ void process_mesh_blocks_sliding_box(
 					is_full_load_mode,
 					mesh_to_data_factor,
 					data,
-					refinement_filter
+					refinement_filter,
+					refined_data
 			);
 		}
 	}
@@ -1891,12 +2096,25 @@ void process_clipbox_streaming(
 		}
 	}
 
+	const int mesh_to_data_factor = (1 << settings.mesh_block_size_po2) >> data_block_size_po2;
+	RefinedDataViews refined_data_views{ data, data_blocks_to_save, data_blocks_to_load, mesh_to_data_factor };
+	// In full load mode, all data is already loaded
+	RefinedDataViews *refined_data = streaming_enabled ? &refined_data_views : nullptr;
+
 	process_refinement_changes(
-			state, settings, lod_count, !streaming_enabled, can_load, data, 1 << data_block_size_po2
+			state, settings, lod_count, !streaming_enabled, can_load, data, 1 << data_block_size_po2, refined_data
 	);
 
 	process_mesh_blocks_sliding_box(
-			state, settings, bounds_in_voxels, lod_count, !streaming_enabled, can_load, data, 1 << data_block_size_po2
+			state,
+			settings,
+			bounds_in_voxels,
+			lod_count,
+			!streaming_enabled,
+			can_load,
+			data,
+			1 << data_block_size_po2,
+			refined_data
 	);
 
 	// Removing paired viewers after box diffs because we interpret viewer removal as boxes becoming zero-size, so we

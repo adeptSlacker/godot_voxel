@@ -613,7 +613,16 @@ bool update_refinement_mask(
 ) {
 	const unsigned int lod_count = data.get_lod_count();
 
+	static thread_local StdVector<Vector3i> tls_new_edited_data_blocks;
+	tls_new_edited_data_blocks.clear();
+	{
+		MutexLock mlock(rs.new_edited_lod0_data_blocks_mutex);
+		append_array(tls_new_edited_data_blocks, rs.new_edited_lod0_data_blocks);
+		rs.new_edited_lod0_data_blocks.clear();
+	}
+
 	if (!settings.is_refinement_enabled()) {
+		rs.edited_lod0_mesh_blocks.clear();
 		if (rs.mask.get_lod_count() != 0) {
 			rs.mask.clear();
 			++rs.mask_version;
@@ -622,35 +631,54 @@ bool update_refinement_mask(
 		return false;
 	}
 
-	// Blocks loaded by the full load were edited before, so they refine too
-	const bool full_load_just_completed = data.is_full_load_completed() && !rs.mask_built_after_full_load;
-
-	if (!rs.mask_dirty && !full_load_just_completed && rs.mask.get_lod_count() == lod_count) {
-		return false;
-	}
-
-	ZN_PROFILE_SCOPE();
-
 	const int mesh_block_size_po2 = settings.mesh_block_size_po2;
 	const int data_block_size_po2 = data.get_block_size_po2();
 	ZN_ASSERT_RETURN_V(mesh_block_size_po2 >= data_block_size_po2, false);
 	const int data_to_mesh_shift = mesh_block_size_po2 - data_block_size_po2;
 
+	// Blocks loaded by the full load were edited before, so they refine too
+	const bool full_load_just_completed = data.is_full_load_completed() && !rs.mask_built_after_full_load;
+
+	bool changed = false;
+
+	if (rs.mask_dirty || full_load_just_completed || rs.mask.get_lod_count() != lod_count) {
+		ZN_PROFILE_SCOPE_NAMED("List edited blocks");
+		// Settings changed, list edited blocks again. In streaming mode, this only finds loaded blocks. Others are
+		// added back when they load.
+		rs.edited_lod0_mesh_blocks.clear();
+		data.for_each_block_at_lod_r(
+				[&rs, data_to_mesh_shift](const Vector3i &bpos, const VoxelDataBlock &block) {
+					if (block.is_edited()) {
+						rs.edited_lod0_mesh_blocks.insert(bpos >> data_to_mesh_shift);
+					}
+				},
+				0
+		);
+		rs.mask_dirty = false;
+		rs.mask_built_after_full_load = data.is_full_load_completed();
+		changed = true;
+	}
+
+	for (const Vector3i bpos : tls_new_edited_data_blocks) {
+		if (rs.edited_lod0_mesh_blocks.insert(bpos >> data_to_mesh_shift).second) {
+			changed = true;
+		}
+	}
+
+	if (!changed) {
+		return false;
+	}
+
+	ZN_PROFILE_SCOPE();
+
 	static thread_local StdVector<Vector3i> tls_edited_mesh_blocks;
 	tls_edited_mesh_blocks.clear();
-
-	data.for_each_block_at_lod_r(
-			[data_to_mesh_shift](const Vector3i &bpos, const VoxelDataBlock &block) {
-				if (block.is_edited()) {
-					tls_edited_mesh_blocks.push_back(bpos >> data_to_mesh_shift);
-				}
-			},
-			0
-	);
+	tls_edited_mesh_blocks.reserve(rs.edited_lod0_mesh_blocks.size());
+	for (const Vector3i bpos : rs.edited_lod0_mesh_blocks) {
+		tls_edited_mesh_blocks.push_back(bpos);
+	}
 
 	rs.mask.build(to_span(tls_edited_mesh_blocks), lod_count);
-	rs.mask_dirty = false;
-	rs.mask_built_after_full_load = data.is_full_load_completed();
 	++rs.mask_version;
 	return true;
 }
@@ -702,8 +730,15 @@ void VoxelLodTerrainUpdateTask::flush_pending_lod_edits(
 	}
 
 	if (tls_modified_voxel_areas_lod0.size() > 0) {
-		// Edits can add refined areas
-		state.refinement.mask_dirty = true;
+		// Edits can add refined areas. Areas are used rather than blocks to LOD, because blocks already waiting for
+		// LOD updates are not listed again.
+		const int data_block_size = data.get_block_size();
+		MutexLock mlock(state.refinement.new_edited_lod0_data_blocks_mutex);
+		for (const Box3i voxel_box : tls_modified_voxel_areas_lod0) {
+			voxel_box.clipped(data.get_bounds()).downscaled(data_block_size).for_each_cell([&state](Vector3i bpos) {
+				state.refinement.new_edited_lod0_data_blocks.push_back(bpos);
+			});
+		}
 	}
 
 	// Update all data LODs
