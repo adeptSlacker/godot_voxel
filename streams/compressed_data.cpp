@@ -178,7 +178,10 @@ bool compress(Span<const uint8_t> src, StdVector<uint8_t> &dst, const Compressio
 			dst.clear();
 			MemoryWriter f(dst, ENDIANNESS_BIG_ENDIAN);
 			f.store_8(comp);
-			compress_lz4(f, src, dst);
+			if (!compress_lz4(f, src, dst)) {
+				dst.clear();
+				return false;
+			}
 		} break;
 
 		case COMPRESSION_LZ4: {
@@ -187,14 +190,20 @@ bool compress(Span<const uint8_t> src, StdVector<uint8_t> &dst, const Compressio
 			dst.clear();
 			MemoryWriter f(dst, ENDIANNESS_LITTLE_ENDIAN);
 			f.store_8(comp);
-			compress_lz4(f, src, dst);
+			if (!compress_lz4(f, src, dst)) {
+				dst.clear();
+				return false;
+			}
 		} break;
 
 		case COMPRESSION_ZSTD: {
 			dst.clear();
 			MemoryWriter f(dst, ENDIANNESS_LITTLE_ENDIAN);
 			f.store_8(comp);
-			compress_gd(f, src, FileAccess::COMPRESSION_ZSTD);
+			if (!compress_gd(f, src, FileAccess::COMPRESSION_ZSTD)) {
+				dst.clear();
+				return false;
+			}
 		} break;
 
 		default:

@@ -51,6 +51,13 @@ bool voxel_raycast(
 
 	const float g_infinite = 9999999;
 
+	// Past about 1.6e7, `tcross += tdelta` stops changing `tcross` in single precision, and an infinite distance never
+	// ends the ray, so a ray that misses would loop forever. Keep the distance well below both limits.
+	const real_t max_supported_distance = 1000000.f;
+	if (!(max_distance <= max_supported_distance)) {
+		max_distance = max_supported_distance;
+	}
+
 	// Equation : p + v*t
 	// p : ray start position (ray.pos)
 	// v : ray orientation vector (ray.dir)

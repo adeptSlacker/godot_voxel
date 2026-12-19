@@ -371,4 +371,53 @@ void test_voxel_stream_sqlite_transaction_recovery() {
 	ZN_TEST_ASSERT(con.end_transaction());
 }
 
+void test_voxel_stream_sqlite_copy_blocks() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+
+	VoxelBuffer vb1(VoxelBuffer::ALLOCATOR_DEFAULT);
+	vb1.create(Vector3i(16, 16, 16));
+	vb1.fill_area(1, Vector3i(5, 5, 5), Vector3i(10, 11, 12), 0);
+	const Vector3i vb1_pos(1, 2, -3);
+
+	const String src_path = test_dir.get_path().path_join("src.sqlite");
+	const String dst_path = test_dir.get_path().path_join("dst.sqlite");
+
+	{
+		Ref<VoxelStreamSQLite> src;
+		src.instantiate();
+		src->set_database_path(src_path);
+		src->set_preferred_coordinate_format(VoxelStreamSQLite::COORDINATE_FORMAT_INT64_X16_Y16_Z16_L16);
+		// Left in the cache, not flushed: the copy must still include it
+		VoxelStreamSQLite::VoxelQueryData q{ vb1, vb1_pos, 0, VoxelStream::RESULT_ERROR };
+		src->save_voxel_block(q);
+
+		Ref<VoxelStreamSQLite> dst;
+		dst.instantiate();
+		dst->set_key_cache_enabled(true);
+		dst->set_database_path(dst_path);
+		dst->set_preferred_coordinate_format(VoxelStreamSQLite::COORDINATE_FORMAT_STRING_CSD);
+
+		ZN_TEST_ASSERT(src->copy_blocks_to_other_sqlite_stream(dst));
+
+		// Found through the destination's key cache
+		VoxelBuffer loaded(VoxelBuffer::ALLOCATOR_DEFAULT);
+		VoxelStreamSQLite::VoxelQueryData lq{ loaded, vb1_pos, 0, VoxelStream::RESULT_ERROR };
+		dst->load_voxel_block(lq);
+		ZN_TEST_ASSERT(lq.result == VoxelStream::RESULT_BLOCK_FOUND);
+		ZN_TEST_ASSERT(loaded.equals(vb1));
+	}
+	{
+		// Reopen to make sure the copy was committed
+		Ref<VoxelStreamSQLite> dst;
+		dst.instantiate();
+		dst->set_database_path(dst_path);
+		VoxelBuffer loaded(VoxelBuffer::ALLOCATOR_DEFAULT);
+		VoxelStreamSQLite::VoxelQueryData lq{ loaded, vb1_pos, 0, VoxelStream::RESULT_ERROR };
+		dst->load_voxel_block(lq);
+		ZN_TEST_ASSERT(lq.result == VoxelStream::RESULT_BLOCK_FOUND);
+		ZN_TEST_ASSERT(loaded.equals(vb1));
+	}
+}
+
 } // namespace zylann::voxel::tests

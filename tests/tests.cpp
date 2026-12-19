@@ -79,6 +79,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_wrap);
 	VOXEL_TEST(test_int32_to_string_base10);
 	VOXEL_TEST(test_string_base10_to_int32);
+	VOXEL_TEST(test_std_string_text_writer_char);
 	VOXEL_TEST(test_voxel_buffer_metadata);
 	VOXEL_TEST(test_voxel_buffer_metadata_gd);
 	VOXEL_TEST(test_voxel_buffer_paste_masked);
@@ -132,6 +133,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_graph_4_default_weights);
 	VOXEL_TEST(test_island_finder);
 	VOXEL_TEST(test_unordered_remove_if);
+	VOXEL_TEST(test_small_vector_resize_destroys_tail);
 	VOXEL_TEST(test_instance_data_serialization);
 	VOXEL_TEST(test_transform_3d_array_zxy);
 	VOXEL_TEST(test_octree_update);
@@ -192,6 +194,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_stream_sqlite_basic);
 	VOXEL_TEST(test_voxel_stream_sqlite_coordinate_format);
 	VOXEL_TEST(test_voxel_stream_sqlite_transaction_recovery);
+	VOXEL_TEST(test_voxel_stream_sqlite_copy_blocks);
 #endif
 	VOXEL_TEST(test_sdf_hemisphere);
 	VOXEL_TEST(test_fnl_range);
@@ -201,9 +204,14 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_buffer_set_voxel_64bit);
 	VOXEL_TEST(test_voxel_buffer_downscale);
 	VOXEL_TEST(test_voxel_buffer_size_in_bytes_for_large_volume);
+	VOXEL_TEST(test_voxel_buffer_default_sdf_32bit);
+	VOXEL_TEST(test_voxel_buffer_paste_masked_dst_channel_order);
+	VOXEL_TEST(test_voxel_tool_buffer_copy);
 	VOXEL_TEST(test_raycast_sdf);
 	VOXEL_TEST(test_raycast_blocky);
 	VOXEL_TEST(test_raycast_blocky_no_cache_graph);
+	VOXEL_TEST(test_raycast_sdf_infinite_distance);
+	VOXEL_TEST(test_raycast_world_scaled);
 	VOXEL_TEST(test_voxel_graph_constant_reduction);
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 	VOXEL_TEST(test_transvoxel_issue772);

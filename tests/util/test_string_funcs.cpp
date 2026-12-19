@@ -1,5 +1,6 @@
 #include "test_string_funcs.h"
 #include "../../util/containers/fixed_array.h"
+#include "../../util/io/std_string_text_writer.h"
 #include "../../util/string/conv.h"
 
 namespace zylann::tests {
@@ -48,6 +49,15 @@ void test_string_base10_to_int32() {
 	test_string_base10_to_int32("-123456789", -123456789, 10);
 	test_string_base10_to_int32("-2147483648", std::numeric_limits<int32_t>::min(), 11);
 	test_string_base10_to_int32("2147483647", std::numeric_limits<int32_t>::max(), 10);
+}
+
+void test_std_string_text_writer_char() {
+	// StdStringTextWriter has no staging buffer, writing one char used to go through a null pointer
+	StdStringTextWriter w;
+	w << 'a';
+	w << "bc";
+	w << 'd';
+	ZN_TEST_ASSERT(w.get_written() == "abcd");
 }
 
 } // namespace zylann::tests

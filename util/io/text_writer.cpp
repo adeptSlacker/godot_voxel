@@ -18,6 +18,11 @@ void TextWriter::flush() {
 }
 
 void TextWriter::write_char(const char c) {
+	if (_buffer.size() == 0) {
+		// No staging buffer (StdStringTextWriter), write directly to the sink
+		drain(Span<const char>(&c, 1));
+		return;
+	}
 	if (_pos >= _buffer.size()) {
 		flush();
 	}
