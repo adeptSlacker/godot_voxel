@@ -43,19 +43,23 @@ if (
 # majority of memory leaks
 # Example - https://github.com/godotengine/godot/issues/34495#issue-541154242
 
+# Leaks are reported but don't fail the job: the fuzzer creates objects as call
+# arguments and never frees them, so leaks at exit mostly come from the fuzzer
+# itself and can't be attributed without debug symbols. Memory errors and
+# crashes above and below still fail it.
 if file_contents.find("ERROR: LeakSanitizer:") != -1:
     if file_contents.find("#4 0x") != -1:
-        print("ERROR: Memory leak was found")
-        sys.exit(53)
+        print('WARNING: Memory leak was found (search for "ERROR: LeakSanitizer" in CI log)')
+        # sys.exit(53)
 
 # It may happen that Godot detects leaking nodes/resources and removes them, so
 # this possibility should also be handled as a potential error, even if
 # LeakSanitizer doesn't report anything
 # Example - https://github.com/godotengine/godot/issues/49438#issue-915348285
 
-if file_contents.find("ObjectDB instances leaked at exit") != -1:
-    print('ERROR: Memory leak was found (search for "ObjectDB instances leaked at exit" in CI log)')
-    sys.exit(54)
+if file_contents.find("ObjectDB instances leaked at exit") != -1 or file_contents.find("ObjectDB instances were leaked at exit") != -1:
+    print('WARNING: Leaked objects at exit (search for "ObjectDB instances" in CI log)')
+    # sys.exit(54)
 
 # Sometimes pointers points at objects of different types, which may cause
 # to show errors like "runtime error: member call on address 0x1 which does not point to an object of type"
