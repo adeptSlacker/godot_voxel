@@ -1,6 +1,10 @@
 name: 🐺️ Fuzzer
 on:
+  # A full ASan/UBSan editor build per run is expensive, so only fuzz master
+  # pushes and pull requests (not every push to every branch, which also
+  # doubled up with the pull_request run).
   push:
+    branches: [master]
   pull_request:
   schedule:
     - cron: '0 0 * * *'
