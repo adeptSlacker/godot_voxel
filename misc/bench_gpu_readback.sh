@@ -216,7 +216,8 @@ for name in ("before", "after"):
     print(f"{name:<8}{', '.join(f'{m:.1f}' for m in meds):<44}{med[name]:>15.1f}")
 print()
 change = (med["before"] - med["after"]) / med["before"] * 100.0
-print(f"Async readback is {change:.1f}% faster ({med['before']:.1f} ms -> {med['after']:.1f} ms per round)")
+word = "faster" if change >= 0 else "slower"
+print(f"Async readback is {abs(change):.1f}% {word} ({med['before']:.1f} ms -> {med['after']:.1f} ms per round)")
 EOF
 
 log "Raw results: $RESULTS, logs: $LOG_DIR"
