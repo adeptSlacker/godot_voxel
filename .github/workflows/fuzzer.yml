@@ -64,10 +64,17 @@ jobs:
       # Taken from here: https://github.com/orgs/community/discussions/26351#discussioncomment-3251595
       - name: Free disk space
         run: |
-          sudo swapoff -a
+          df -h
+          sudo swapoff -a || true
           sudo rm -f /swapfile
           sudo apt-get clean
-          docker rmi $(docker image ls -aq)
+          # Runner images may ship with no Docker images; `docker rmi` with no
+          # arguments exits non-zero, so only prune when there is something to remove.
+          if command -v docker >/dev/null 2>&1; then
+            docker image prune -af || true
+          fi
+          # Large preinstalled toolchains we never use.
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
           df -h
 
       # NO-PIE is for more detailed bactraces with line symbols
