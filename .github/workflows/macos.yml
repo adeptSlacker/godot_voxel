@@ -12,6 +12,8 @@ concurrency:
 # Global Cache Settings
 env:
   SCONS_CACHE_LIMIT_GB: 4
+  # Pinned so a new MoltenVK release can't change or break the build unannounced
+  MOLTENVK_VERSION: v1.4.2
 
 jobs:
   build:
@@ -78,7 +80,7 @@ jobs:
       - name: Setup MoltenVK
         id: vulkan-sdk
         run: |
-          curl -fsSL "https://github.com/KhronosGroup/MoltenVK/releases/latest/download/MoltenVK-macos.tar" -o "$RUNNER_TEMP/MoltenVK-macos.tar"
+          curl -fsSL "https://github.com/KhronosGroup/MoltenVK/releases/download/${MOLTENVK_VERSION}/MoltenVK-macos.tar" -o "$RUNNER_TEMP/MoltenVK-macos.tar"
           mkdir -p "$RUNNER_TEMP/moltenvk"
           tar -xf "$RUNNER_TEMP/MoltenVK-macos.tar" -C "$RUNNER_TEMP/moltenvk"
           mvk_lib=$(find "$RUNNER_TEMP/moltenvk" -name libMoltenVK.a -path "*MoltenVK.xcframework/macos-arm64_x86_64/*" | head -n 1)
