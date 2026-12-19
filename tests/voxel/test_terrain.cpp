@@ -652,12 +652,13 @@ bool lod_terrain_has_visible_mesh_at_lod(const VoxelLodTerrain &terrain, unsigne
 
 } // namespace
 
-void test_voxel_lod_terrain_refinement_only_around_edits() {
+namespace {
+
+void test_voxel_lod_terrain_refinement_only_around_edits(VoxelLodTerrain::StreamingSystem streaming_system) {
 	if (!can_run_terrain_tests()) {
 		return;
 	}
-	VoxelLodTerrain *terrain_node =
-			create_voxel_lod_terrain(VoxelLodTerrain::STREAMING_SYSTEM_LEGACY_OCTREE, false, Ref<VoxelStream>());
+	VoxelLodTerrain *terrain_node = create_voxel_lod_terrain(streaming_system, false, Ref<VoxelStream>());
 	terrain_node->set_lod_count(4);
 	terrain_node->set_full_load_mode_enabled(true);
 	terrain_node->set_refinement_lod(2);
@@ -697,6 +698,26 @@ void test_voxel_lod_terrain_refinement_only_around_edits() {
 	ZN_TEST_ASSERT(!terrain->get_mesh_block_info(Vector3i(-3, 0, 0), 0).visible);
 	ZN_TEST_ASSERT(!terrain->get_mesh_block_info(Vector3i(-3, 0, -3), 0).visible);
 
+	if (streaming_system == VoxelLodTerrain::STREAMING_SYSTEM_CLIPBOX) {
+		// Leaving and coming back unviews and views the refined blocks again
+		viewer.set_position(FAR_AWAY_POSITION);
+		const bool left = run_frames_until(*terrain, [&terrain, surface_bpos]() {
+			return !terrain->get_mesh_block_info(surface_bpos, 0).exists &&
+					!terrain->get_mesh_block_info(surface_bpos, 1).exists;
+		});
+		ZN_TEST_ASSERT_MSG(left, "Refined blocks were not unviewed after the viewer left");
+
+		viewer.set_position(Vector3(0, SURFACE_HEIGHT, 0));
+		const bool back = run_frames_until(*terrain, [&terrain, surface_bpos]() {
+			const VoxelMeshBlockInfo info = terrain->get_mesh_block_info(surface_bpos, 0);
+			return info.has_mesh && info.visible;
+		});
+		ZN_TEST_ASSERT_MSG(back, "Refined blocks did not show again after the viewer came back");
+		run_frames_for(*terrain, 300);
+		ZN_TEST_ASSERT(!terrain->get_mesh_block_info(Vector3i(3, 0, 0), 0).exists);
+		ZN_TEST_ASSERT(!terrain->get_mesh_block_info(Vector3i(-4, 0, 0), 1).exists);
+	}
+
 	// Disabling refinement goes back to distance-based LOD, which shows LOD 0 everywhere around the viewer
 	terrain->set_refinement_lod(0);
 	const bool unrefined = run_frames_until(*terrain, [&terrain]() {
@@ -704,6 +725,16 @@ void test_voxel_lod_terrain_refinement_only_around_edits() {
 		return info.has_mesh && info.visible;
 	});
 	ZN_TEST_ASSERT_MSG(unrefined, "Disabling refinement did not bring back LOD 0 around the viewer");
+}
+
+} // namespace
+
+void test_voxel_lod_terrain_refinement_only_around_edits() {
+	test_voxel_lod_terrain_refinement_only_around_edits(VoxelLodTerrain::STREAMING_SYSTEM_LEGACY_OCTREE);
+}
+
+void test_voxel_lod_terrain_clipbox_refinement_only_around_edits() {
+	test_voxel_lod_terrain_refinement_only_around_edits(VoxelLodTerrain::STREAMING_SYSTEM_CLIPBOX);
 }
 
 namespace {

@@ -134,6 +134,14 @@ Vector3i get_relative_lod_distance_in_chunks(
 	return ld3;
 }
 
+unsigned int get_effective_refinement_lod(const VoxelLodTerrainUpdateData::Settings &settings, unsigned int lod_count) {
+	if (lod_count < 2) {
+		return 0;
+	}
+	// Root blocks have no parent node in the mask, so they are never filtered
+	return math::min(static_cast<unsigned int>(settings.refinement_lod), lod_count - 1);
+}
+
 void process_viewers(
 		VoxelLodTerrainUpdateData::ClipboxStreamingState &cs,
 		const VoxelLodTerrainUpdateData::Settings &volume_settings,
@@ -193,6 +201,12 @@ void process_viewers(
 			get_lod_distance_in_mesh_chunks(volume_settings.lod_distance, mesh_block_size);
 	const int lodn_distance_in_mesh_chunks =
 			get_lod_distance_in_mesh_chunks(volume_settings.secondary_lod_distance, mesh_block_size);
+
+	// Below the refinement LOD, boxes extend as far as refined blocks may split. Only blocks the refinement mask
+	// allows are viewed in them.
+	const unsigned int refinement_lod = get_effective_refinement_lod(volume_settings, lod_count);
+	const int refinement_lod0_distance_in_mesh_chunks =
+			get_lod_distance_in_mesh_chunks(volume_settings.refinement_lod_distance, mesh_block_size);
 
 	// Data chunks are driven by mesh chunks, because mesh needs data
 	const int lod0_distance_in_data_chunks = lod0_distance_in_mesh_chunks * mesh_to_data_factor;
@@ -269,7 +283,8 @@ void process_viewers(
 				const Vector3i ld = get_relative_lod_distance_in_chunks(
 						lod_index,
 						lod_count,
-						lod0_distance_in_mesh_chunks,
+						lod_index < refinement_lod ? refinement_lod0_distance_in_mesh_chunks
+												   : lod0_distance_in_mesh_chunks,
 						lodn_distance_in_mesh_chunks,
 						lod_mesh_block_size,
 						Vector3i(
@@ -686,6 +701,152 @@ inline void schedule_mesh_load(
 	// mesh_block.pending_update_has_visuals = require_visual;
 }
 
+// Tells which mesh blocks below the refinement LOD may be viewed. They exist only under the nodes the refinement mask
+// allows to split, so unedited areas stop at `refinement_lod`. When refinement is off, every block may be viewed.
+struct RefinementFilter {
+	const RefinementMask &mask;
+	// LODs from this one and up are not filtered. Lower than `lod_count`, so root blocks are never filtered.
+	unsigned int refinement_lod;
+
+	inline bool is_filtered(unsigned int lod_index) const {
+		return lod_index < refinement_lod;
+	}
+
+	inline bool is_allowed(Vector3i bpos, unsigned int lod_index) const {
+		return !is_filtered(lod_index) || mask.contains(bpos >> 1, lod_index + 1);
+	}
+};
+
+// Calls `f(Vector3i parent_bpos)` on each position of `parent_box` that the refinement mask allows to split at
+// `parent_lod_index`.
+template <typename F>
+void for_each_refined_node_in_box(
+		const Box3i parent_box,
+		const RefinementMask &mask,
+		unsigned int parent_lod_index,
+		F f
+) {
+	const uint64_t node_count = mask.get_node_count(parent_lod_index);
+	if (node_count == 0 || parent_box.is_empty()) {
+		return;
+	}
+	// The mask is sparse, so iterate whichever is smaller
+	if (Vector3iUtil::get_volume_u64(parent_box.size) <= node_count) {
+		parent_box.for_each_cell([&mask, parent_lod_index, &f](Vector3i pos) {
+			if (mask.contains(pos, parent_lod_index)) {
+				f(pos);
+			}
+		});
+	} else {
+		mask.for_each_node(parent_lod_index, [&parent_box, &f](Vector3i pos) {
+			if (parent_box.contains(pos)) {
+				f(pos);
+			}
+		});
+	}
+}
+
+// Calls `f(Vector3i bpos)` on each mesh block of `box` at `lod_index` that `filter` allows.
+template <typename F>
+void for_each_allowed_mesh_block_in_box(const Box3i box, unsigned int lod_index, const RefinementFilter &filter, F f) {
+	if (!filter.is_filtered(lod_index)) {
+		box.for_each_cell(f);
+		return;
+	}
+	for_each_refined_node_in_box(box.downscaled(2), filter.mask, lod_index + 1, [&box, &f](Vector3i parent_bpos) {
+		for (unsigned int child_index = 0; child_index < 8; ++child_index) {
+			const Vector3i child_bpos = LodOctree::get_child_position(parent_bpos, child_index);
+			if (box.contains(child_bpos)) {
+				f(child_bpos);
+			}
+		}
+	});
+}
+
+void view_mesh_block(
+		const Vector3i bpos,
+		VoxelLodTerrainUpdateData::Lod &lod,
+		unsigned int lod_index,
+		bool is_full_load_mode,
+		int mesh_to_data_factor,
+		const VoxelData &voxel_data,
+		bool require_visuals,
+		bool require_collisions,
+		const Box3i &bounds_in_data_blocks
+) {
+	VoxelLodTerrainUpdateData::MeshBlockState *mesh_block;
+	auto mesh_block_it = lod.mesh_map_state.map.find(bpos);
+
+	if (mesh_block_it == lod.mesh_map_state.map.end()) {
+		// RWLockWrite wlock(lod.mesh_map_state.map_lock);
+		mesh_block = &insert_new_mesh_block_state(lod.mesh_map_state.map, bpos);
+
+		// if (is_full_load_mode) {
+		// 	// Everything is loaded up-front, so we directly trigger meshing instead of
+		// 	// reacting to data chunks being loaded
+		// 	schedule_mesh_load(lod.mesh_blocks_pending_update, bpos, *mesh_block, require_visuals);
+		// }
+
+	} else {
+		mesh_block = &mesh_block_it->second;
+	}
+
+	bool first_visuals = false;
+	if (require_visuals) {
+		first_visuals = mesh_block->mesh_viewers.get() == 0;
+		mesh_block->mesh_viewers.add();
+	}
+
+	bool first_collision = false;
+	if (require_collisions) {
+		first_collision = mesh_block->collision_viewers.get() == 0;
+		mesh_block->collision_viewers.add();
+	}
+
+	if (first_visuals || first_collision) {
+		// TODO Optimize: don't schedule again if an update has been sent to the task system with the same options.
+		// Currently we only avoid that for requests in the list before they get sent to the task system.
+		// This could be a problem if many viewers with increasingly different options are spawned in the same area
+		// at consecutive frames.
+
+		// TODO Optimize: don't trigger tasks with options we already scheduled calculations for.
+		// For example, in case there is no task in the update list, but the last scheduled ones did compute
+		// collision but not visual, if a viewer requests visuals then the scheduled task must only compute
+		// visuals. Recomputing collision is unnecessary because the mesh won't have changed in this scenario.
+		// (Voxel changes trigger an update of each refcounted option and use a different code path).
+		// We would still remesh (and so generate unedited voxel data in some cases) though, and to avoid that we'd
+		// need to keep a cache mesh data ourselves. The issue is that Godot is also caching mesh data in ArrayMesh
+		// (but for different reasons so it's not reliable), so it would come at a noticeable memory cost.
+
+		if (is_full_load_mode) {
+			// Everything is loaded up-front, so we have to directly trigger meshing instead of
+			// reacting to data chunks being loaded
+			schedule_mesh_load(lod.mesh_blocks_pending_update, bpos, *mesh_block, require_visuals);
+
+		} else {
+			// (Re-)Trigger meshing if data is already available.
+			// This is needed especially in streaming mode because then there won't be any "data loaded" event to
+			// react to if data is already there. Before that, meshes were updated only when a data block was loaded
+			// or modified, so changing block size or viewer flags did not make meshes appear. Having two viewer
+			// regions meet also caused problems.
+
+			const Box3i data_box = Box3i(bpos * mesh_to_data_factor, Vector3iUtil::create(mesh_to_data_factor))
+										   .padded(1)
+										   .clipped(bounds_in_data_blocks);
+
+			// If we get an empty box at this point, something is wrong with the caller
+			ZN_ASSERT_RETURN(!data_box.is_empty());
+
+			const bool data_available = voxel_data.has_all_blocks_in_area_unbound(data_box, lod_index);
+
+			if (data_available) {
+				schedule_mesh_load(lod.mesh_blocks_pending_update, bpos, *mesh_block, require_visuals);
+			}
+			// Else, we'll react to when data is loaded
+		}
+	}
+}
+
 void view_mesh_box(
 		const Box3i box_to_add,
 		VoxelLodTerrainUpdateData::Lod &lod,
@@ -694,129 +855,196 @@ void view_mesh_box(
 		int mesh_to_data_factor,
 		const VoxelData &voxel_data,
 		bool require_visuals,
-		bool require_collisions
+		bool require_collisions,
+		const RefinementFilter &refinement_filter
 ) {
 	ZN_PROFILE_SCOPE();
-
 	const Box3i bounds_in_data_blocks = voxel_data.get_bounds().downscaled(voxel_data.get_block_size() << lod_index);
 
-	box_to_add.for_each_cell([&lod, //
-							  is_full_load_mode, //
-							  mesh_to_data_factor, //
-							  &voxel_data,
-							  lod_index, //
-							  require_visuals, //
-							  require_collisions, //
-							  bounds_in_data_blocks](Vector3i bpos) {
-		VoxelLodTerrainUpdateData::MeshBlockState *mesh_block;
-		auto mesh_block_it = lod.mesh_map_state.map.find(bpos);
+	for_each_allowed_mesh_block_in_box(
+			box_to_add,
+			lod_index,
+			refinement_filter,
+			[&lod,
+			 is_full_load_mode,
+			 mesh_to_data_factor,
+			 &voxel_data,
+			 lod_index,
+			 require_visuals,
+			 require_collisions,
+			 &bounds_in_data_blocks](Vector3i bpos) {
+				view_mesh_block(
+						bpos,
+						lod,
+						lod_index,
+						is_full_load_mode,
+						mesh_to_data_factor,
+						voxel_data,
+						require_visuals,
+						require_collisions,
+						bounds_in_data_blocks
+				);
+			}
+	);
+}
 
-		if (mesh_block_it == lod.mesh_map_state.map.end()) {
-			// RWLockWrite wlock(lod.mesh_map_state.map_lock);
-			mesh_block = &insert_new_mesh_block_state(lod.mesh_map_state.map, bpos);
+void unview_mesh_block(
+		const Vector3i bpos,
+		VoxelLodTerrainUpdateData::Lod &lod,
+		bool visual_flag,
+		bool collision_flag
+) {
+	auto mesh_block_it = lod.mesh_map_state.map.find(bpos);
 
-			// if (is_full_load_mode) {
-			// 	// Everything is loaded up-front, so we directly trigger meshing instead of
-			// 	// reacting to data chunks being loaded
-			// 	schedule_mesh_load(lod.mesh_blocks_pending_update, bpos, *mesh_block, require_visuals);
-			// }
+	if (mesh_block_it != lod.mesh_map_state.map.end()) {
+		VoxelLodTerrainUpdateData::MeshBlockState &mesh_block = mesh_block_it->second;
+
+		bool visual_needed;
+		if (visual_flag) {
+			visual_needed = (mesh_block.mesh_viewers.remove() > 1); // Note, remove() returns the previous count
+		} else {
+			visual_needed = mesh_block.mesh_viewers.get() > 0;
+		}
+
+		bool collision_needed;
+		if (collision_flag) {
+			collision_needed = (mesh_block.collision_viewers.remove() > 1);
+		} else {
+			collision_needed = mesh_block.collision_viewers.get() > 0;
+		}
+
+		if (collision_needed == false && visual_needed == false) {
+			// No viewer needs this mesh anymore
+
+			if (mesh_block.cancellation_token.is_valid()) {
+				mesh_block.cancellation_token.cancel();
+			}
+
+			if (mesh_block.update_list_index >= 0) {
+				const unsigned int mv_index = mesh_block.update_list_index;
+#ifdef DEBUG_ENABLED
+				if (mv_index >= lod.mesh_blocks_pending_update.size() ||
+					lod.mesh_blocks_pending_update[mv_index].position != bpos) {
+					ZN_PRINT_ERROR("Mesh block update_list_index does not match the pending update list");
+				} else
+#endif
+				{
+					unordered_remove(lod.mesh_blocks_pending_update, mv_index);
+					mesh_block.update_list_index = -1;
+					if (mv_index < lod.mesh_blocks_pending_update.size()) {
+						// The last element was moved into this slot, update its index
+						const Vector3i mv_pos = lod.mesh_blocks_pending_update[mv_index].position;
+						auto mv_it = lod.mesh_map_state.map.find(mv_pos);
+						if (mv_it != lod.mesh_map_state.map.end()) {
+							mv_it->second.update_list_index = mv_index;
+						} else {
+							ZN_PRINT_ERROR("Mesh block looked up from pending list wasn't found");
+						}
+					}
+				}
+			}
+
+			// TODO What if a viewer causes unload, then another one updates afterward and would have kept the mesh
+			// loaded? That will trigger a reload, but if mesh load is fast, what if the main thread unloads the new
+			// mesh due to the old momentary unload? Very edge case, but keeping a note in case something weird
+			// happens in practice.
+			lod.mesh_map_state.map.erase(mesh_block_it);
+			lod.mesh_blocks_to_unload.push_back(bpos);
 
 		} else {
-			mesh_block = &mesh_block_it->second;
-		}
+			// The block remains but we may unload one of its resources
 
-		bool first_visuals = false;
-		if (require_visuals) {
-			first_visuals = mesh_block->mesh_viewers.get() == 0;
-			mesh_block->mesh_viewers.add();
-		}
+			if (visual_flag && !visual_needed) {
+				// Unload graphics to save memory
+				lod.mesh_blocks_to_drop_visual.push_back(bpos);
+				// Note, `visuals_loaded` will remain true until they are actually unloaded.
+			}
 
-		bool first_collision = false;
-		if (require_collisions) {
-			first_collision = mesh_block->collision_viewers.get() == 0;
-			mesh_block->collision_viewers.add();
-		}
-
-		if (first_visuals || first_collision) {
-			// TODO Optimize: don't schedule again if an update has been sent to the task system with the same options.
-			// Currently we only avoid that for requests in the list before they get sent to the task system.
-			// This could be a problem if many viewers with increasingly different options are spawned in the same area
-			// at consecutive frames.
-
-			// TODO Optimize: don't trigger tasks with options we already scheduled calculations for.
-			// For example, in case there is no task in the update list, but the last scheduled ones did compute
-			// collision but not visual, if a viewer requests visuals then the scheduled task must only compute
-			// visuals. Recomputing collision is unnecessary because the mesh won't have changed in this scenario.
-			// (Voxel changes trigger an update of each refcounted option and use a different code path).
-			// We would still remesh (and so generate unedited voxel data in some cases) though, and to avoid that we'd
-			// need to keep a cache mesh data ourselves. The issue is that Godot is also caching mesh data in ArrayMesh
-			// (but for different reasons so it's not reliable), so it would come at a noticeable memory cost.
-
-			if (is_full_load_mode) {
-				// Everything is loaded up-front, so we have to directly trigger meshing instead of
-				// reacting to data chunks being loaded
-				schedule_mesh_load(lod.mesh_blocks_pending_update, bpos, *mesh_block, require_visuals);
-
-			} else {
-				// (Re-)Trigger meshing if data is already available.
-				// This is needed especially in streaming mode because then there won't be any "data loaded" event to
-				// react to if data is already there. Before that, meshes were updated only when a data block was loaded
-				// or modified, so changing block size or viewer flags did not make meshes appear. Having two viewer
-				// regions meet also caused problems.
-
-				const Box3i data_box = Box3i(bpos * mesh_to_data_factor, Vector3iUtil::create(mesh_to_data_factor))
-											   .padded(1)
-											   .clipped(bounds_in_data_blocks);
-
-				// If we get an empty box at this point, something is wrong with the caller
-				ZN_ASSERT_RETURN(!data_box.is_empty());
-
-				const bool data_available = voxel_data.has_all_blocks_in_area_unbound(data_box, lod_index);
-
-				if (data_available) {
-					schedule_mesh_load(lod.mesh_blocks_pending_update, bpos, *mesh_block, require_visuals);
-				}
-				// Else, we'll react to when data is loaded
+			if (collision_flag && !collision_needed) {
+				// Unload colliders to save memory
+				lod.mesh_blocks_to_drop_collision.push_back(bpos);
 			}
 		}
+	}
+}
 
-#if 0
-		// TODO Trigger a mesh update with visuals if that's the first viewer with visuals.
-		// Disregard the fact a mesh update is already pending when that happens, unless it was triggered with
-		// the same flags.
+// Shows a parent block when its children are no longer viewed.
+void show_parent_after_children_unviewed(
+		const Vector3i bpos,
+		VoxelLodTerrainUpdateData::Lod &parent_lod,
+		const VoxelLodTerrainUpdateData::Lod &lod,
+		bool visual_flag,
+		bool collision_flag
+) {
+	auto mesh_it = parent_lod.mesh_map_state.map.find(bpos);
 
-		// Trigger meshing if data is already available.
-		// This is needed because then there won't be any "data loaded" event to react to.
-		// Before that, meshes were updated only when a data block was loaded or modified,
-		// so changing block size or viewer flags did not make meshes appear. Having two
-		// viewer regions meet also caused problems.
-		//
-		// TODO This tends to suggest that data blocks should be allocated from here
-		// instead, however it would couple mesh loading to data loading, forcing to
-		// duplicate the data code path in case of viewers that don't need meshes.
-		// try_schedule_mesh_update(*block);
-		// Alternative: in data diff, put every found block into a list which we'll also
-		// run through in `process_loaded_data_blocks_trigger_meshing`?
-		//
-		if (!is_full_load_mode && (!mesh_block->loaded || first_visuals) &&
-				// Is an update already pending?
-				mesh_block->state != VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT &&
-				mesh_block->state != VoxelLodTerrainUpdateData::MESH_UPDATE_SENT) {
-			//
-			const Box3i data_box =
-					Box3i(bpos * mesh_to_data_factor, Vector3iUtil::create(mesh_to_data_factor)).padded(1);
+	if (mesh_it == parent_lod.mesh_map_state.map.end()) {
+		return;
+	}
 
-			// If we get an empty box at this point, something is wrong with the caller
-			ZN_ASSERT_RETURN(!data_box.is_empty());
+	VoxelLodTerrainUpdateData::MeshBlockState &mesh_block = mesh_it->second;
 
-			const bool data_available = voxel_data.has_all_blocks_in_area(data_box, lod_index);
+	bool activated = false;
 
-			if (data_available) {
-				schedule_mesh_load(lod.mesh_blocks_pending_update, bpos, *mesh_block, first_visuals);
+	if (visual_flag) {
+		if (!mesh_block.visual_active) {
+			// Only do merging logic if child chunks were ACTUALLY removed.
+			// In multi-viewer scenarios, the clipbox might have moved away from chunks of the
+			// child LOD, but another viewer could still reference them, so we should not merge
+			// them yet.
+			// This check assumes there is always 8 children or no children
+			const Vector3i child_bpos0 = bpos << 1;
+			auto child_mesh0_it = lod.mesh_map_state.map.find(child_bpos0);
+
+			if (child_mesh0_it == lod.mesh_map_state.map.end() || child_mesh0_it->second.mesh_viewers.get() == 0) {
+				mesh_block.visual_active = true;
+				parent_lod.mesh_blocks_to_activate_visuals.push_back(bpos);
+				activated = true;
+			}
+
+			// We know parent_lod_index must be > 0
+			// if (parent_lod_index > 0) {
+			// This would actually do nothing because children were removed
+			// hide_children_recursive(state, parent_lod_index, bpos);
+			// }
+		}
+	}
+	if (collision_flag) {
+		if (!mesh_block.collision_active) {
+			const Vector3i child_bpos0 = bpos << 1;
+			auto child_mesh0_it = lod.mesh_map_state.map.find(child_bpos0);
+
+			if (child_mesh0_it == lod.mesh_map_state.map.end() || child_mesh0_it->second.collision_viewers.get() == 0) {
+				mesh_block.collision_active = true;
+				parent_lod.mesh_blocks_to_activate_collision.push_back(bpos);
+				activated = true;
 			}
 		}
-#endif
-	});
+	}
+
+	if (activated) {
+		// Voxels of the mesh could have been modified while the mesh was inactive (notably LODs), so
+		// trigger an update.
+		//
+		// TODO This approach causes minor flickering. It would be nice to find a way to avoid that.
+		// After an edit and moving away from it, LOD1 meshes that don't have been updated immediately show
+		// up, and then they update, causing the flicker.
+		// The most naive option would be to update parent LOD meshes when they are inactive, but that would
+		// make edits unnecessarily expensive (and technically triggers physics updates too). Perhaps those
+		// updates could be given much lower task priority, but it remains work that isn't immediately
+		// needed.
+		// I tried to "delay" blocks switching up LODs when a clipbox moves away, but that ended up
+		// in a lot of headaches and corner cases due to states having to persist over time.
+		// That problem doesn't occur with Octree because it waits for parent meshes to be ready
+		// individually, it doesn't exploit the shape of the loaded area at all (which is partly what makes
+		// it slower)
+		if (mesh_block.state == VoxelLodTerrainUpdateData::MESH_NEED_UPDATE) {
+			mesh_block.state = VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT;
+			mesh_block.update_list_index = parent_lod.mesh_blocks_pending_update.size();
+			parent_lod.mesh_blocks_pending_update.push_back(VoxelLodTerrainUpdateData::MeshToUpdate{
+					bpos, TaskCancellationToken(), mesh_block.mesh_viewers.get() > 0 });
+		}
+	}
 }
 
 void unview_mesh_box(
@@ -826,85 +1054,20 @@ void unview_mesh_box(
 		unsigned int lod_count,
 		VoxelLodTerrainUpdateData::State &state,
 		bool visual_flag,
-		bool collision_flag
+		bool collision_flag,
+		const RefinementFilter &refinement_filter
 ) {
 	ZN_PROFILE_SCOPE();
 	ZN_ASSERT_RETURN(collision_flag || visual_flag);
 
-	out_of_range_box.for_each_cell([&lod, visual_flag, collision_flag](Vector3i bpos) {
-		auto mesh_block_it = lod.mesh_map_state.map.find(bpos);
-
-		if (mesh_block_it != lod.mesh_map_state.map.end()) {
-			VoxelLodTerrainUpdateData::MeshBlockState &mesh_block = mesh_block_it->second;
-
-			bool visual_needed;
-			if (visual_flag) {
-				visual_needed = (mesh_block.mesh_viewers.remove() > 1); // Note, remove() returns the previous count
-			} else {
-				visual_needed = mesh_block.mesh_viewers.get() > 0;
+	for_each_allowed_mesh_block_in_box(
+			out_of_range_box,
+			lod_index,
+			refinement_filter,
+			[&lod, visual_flag, collision_flag](Vector3i bpos) { //
+				unview_mesh_block(bpos, lod, visual_flag, collision_flag);
 			}
-
-			bool collision_needed;
-			if (collision_flag) {
-				collision_needed = (mesh_block.collision_viewers.remove() > 1);
-			} else {
-				collision_needed = mesh_block.collision_viewers.get() > 0;
-			}
-
-			if (collision_needed == false && visual_needed == false) {
-				// No viewer needs this mesh anymore
-
-				if (mesh_block.cancellation_token.is_valid()) {
-					mesh_block.cancellation_token.cancel();
-				}
-
-				if (mesh_block.update_list_index >= 0) {
-					const unsigned int mv_index = mesh_block.update_list_index;
-#ifdef DEBUG_ENABLED
-					if (mv_index >= lod.mesh_blocks_pending_update.size() ||
-						lod.mesh_blocks_pending_update[mv_index].position != bpos) {
-						ZN_PRINT_ERROR("Mesh block update_list_index does not match the pending update list");
-					} else
-#endif
-					{
-						unordered_remove(lod.mesh_blocks_pending_update, mv_index);
-						mesh_block.update_list_index = -1;
-						if (mv_index < lod.mesh_blocks_pending_update.size()) {
-							// The last element was moved into this slot, update its index
-							const Vector3i mv_pos = lod.mesh_blocks_pending_update[mv_index].position;
-							auto mv_it = lod.mesh_map_state.map.find(mv_pos);
-							if (mv_it != lod.mesh_map_state.map.end()) {
-								mv_it->second.update_list_index = mv_index;
-							} else {
-								ZN_PRINT_ERROR("Mesh block looked up from pending list wasn't found");
-							}
-						}
-					}
-				}
-
-				// TODO What if a viewer causes unload, then another one updates afterward and would have kept the mesh
-				// loaded? That will trigger a reload, but if mesh load is fast, what if the main thread unloads the new
-				// mesh due to the old momentary unload? Very edge case, but keeping a note in case something weird
-				// happens in practice.
-				lod.mesh_map_state.map.erase(mesh_block_it);
-				lod.mesh_blocks_to_unload.push_back(bpos);
-
-			} else {
-				// The block remains but we may unload one of its resources
-
-				if (visual_flag && !visual_needed) {
-					// Unload graphics to save memory
-					lod.mesh_blocks_to_drop_visual.push_back(bpos);
-					// Note, `visuals_loaded` will remain true until they are actually unloaded.
-				}
-
-				if (collision_flag && !collision_needed) {
-					// Unload colliders to save memory
-					lod.mesh_blocks_to_drop_collision.push_back(bpos);
-				}
-			}
-		}
-	});
+	);
 
 	// Immediately show parent when children are removed.
 	// This is a cheap approach as the parent mesh will be available most of the time.
@@ -918,86 +1081,16 @@ void unview_mesh_box(
 
 		VoxelLodTerrainUpdateData::Lod &parent_lod = state.lods[parent_lod_index];
 
-		// Show parents when children are removed
-		parent_box.for_each_cell([&parent_lod, //
-								  &lod, //
-								  visual_flag, //
-								  collision_flag //
-		](Vector3i bpos) {
-			auto mesh_it = parent_lod.mesh_map_state.map.find(bpos);
+		auto show_parent = [&parent_lod, &lod, visual_flag, collision_flag](Vector3i bpos) {
+			show_parent_after_children_unviewed(bpos, parent_lod, lod, visual_flag, collision_flag);
+		};
 
-			if (mesh_it == parent_lod.mesh_map_state.map.end()) {
-				return;
-			}
-
-			VoxelLodTerrainUpdateData::MeshBlockState &mesh_block = mesh_it->second;
-
-			bool activated = false;
-
-			if (visual_flag) {
-				if (!mesh_block.visual_active) {
-					// Only do merging logic if child chunks were ACTUALLY removed.
-					// In multi-viewer scenarios, the clipbox might have moved away from chunks of the
-					// child LOD, but another viewer could still reference them, so we should not merge
-					// them yet.
-					// This check assumes there is always 8 children or no children
-					const Vector3i child_bpos0 = bpos << 1;
-					auto child_mesh0_it = lod.mesh_map_state.map.find(child_bpos0);
-
-					if (child_mesh0_it == lod.mesh_map_state.map.end() ||
-						child_mesh0_it->second.mesh_viewers.get() == 0) {
-						mesh_block.visual_active = true;
-						parent_lod.mesh_blocks_to_activate_visuals.push_back(bpos);
-						activated = true;
-					}
-
-					// We know parent_lod_index must be > 0
-					// if (parent_lod_index > 0) {
-					// This would actually do nothing because children were removed
-					// hide_children_recursive(state, parent_lod_index, bpos);
-					// }
-				}
-			}
-			if (collision_flag) {
-				if (!mesh_block.collision_active) {
-					const Vector3i child_bpos0 = bpos << 1;
-					auto child_mesh0_it = lod.mesh_map_state.map.find(child_bpos0);
-
-					if (child_mesh0_it == lod.mesh_map_state.map.end() ||
-						child_mesh0_it->second.collision_viewers.get() == 0) {
-						mesh_block.collision_active = true;
-						parent_lod.mesh_blocks_to_activate_collision.push_back(bpos);
-						activated = true;
-					}
-				}
-			}
-
-			if (activated) {
-				// Voxels of the mesh could have been modified while the mesh was inactive (notably LODs), so
-				// trigger an update.
-				//
-				// TODO This approach causes minor flickering. It would be nice to find a way to avoid that.
-				// After an edit and moving away from it, LOD1 meshes that don't have been updated immediately show
-				// up, and then they update, causing the flicker.
-				// The most naive option would be to update parent LOD meshes when they are inactive, but that would
-				// make edits unnecessarily expensive (and technically triggers physics updates too). Perhaps those
-				// updates could be given much lower task priority, but it remains work that isn't immediately
-				// needed.
-				// I tried to "delay" blocks switching up LODs when a clipbox moves away, but that ended up
-				// in a lot of headaches and corner cases due to states having to persist over time.
-				// That problem doesn't occur with Octree because it waits for parent meshes to be ready
-				// individually, it doesn't exploit the shape of the loaded area at all (which is partly what makes
-				// it slower)
-				if (mesh_block.state == VoxelLodTerrainUpdateData::MESH_NEED_UPDATE) {
-					mesh_block.state = VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT;
-					mesh_block.update_list_index = parent_lod.mesh_blocks_pending_update.size();
-					parent_lod.mesh_blocks_pending_update.push_back(
-							VoxelLodTerrainUpdateData::MeshToUpdate{
-									bpos, TaskCancellationToken(), mesh_block.mesh_viewers.get() > 0 }
-					);
-				}
-			}
-		});
+		if (refinement_filter.is_filtered(lod_index)) {
+			// Only parents whose children could be viewed
+			for_each_refined_node_in_box(parent_box, refinement_filter.mask, parent_lod_index, show_parent);
+		} else {
+			parent_box.for_each_cell(show_parent);
+		}
 	}
 }
 
@@ -1014,7 +1107,8 @@ void process_viewer_mesh_blocks_sliding_box(
 		bool can_load,
 		bool is_full_load_mode,
 		int mesh_to_data_factor,
-		const VoxelData &data
+		const VoxelData &data,
+		const RefinementFilter &refinement_filter
 ) {
 	ZN_PROFILE_SCOPE();
 
@@ -1078,7 +1172,8 @@ void process_viewer_mesh_blocks_sliding_box(
 							mesh_to_data_factor,
 							data,
 							paired_viewer.state.requires_visuals,
-							paired_viewer.state.requires_collisions
+							paired_viewer.state.requires_collisions,
+							refinement_filter
 					);
 				}
 			}
@@ -1097,7 +1192,8 @@ void process_viewer_mesh_blocks_sliding_box(
 							state,
 							// Use previous state because old boxes were loaded because of them
 							paired_viewer.prev_state.requires_visuals,
-							paired_viewer.prev_state.requires_collisions
+							paired_viewer.prev_state.requires_collisions,
+							refinement_filter
 					);
 				}
 			}
@@ -1113,19 +1209,39 @@ void process_viewer_mesh_blocks_sliding_box(
 				const Box3i box = new_mesh_box.clipped(prev_mesh_box);
 				if (paired_viewer.state.requires_collisions) {
 					// Add refcount to just collisions
-					view_mesh_box(box, lod, lod_index, is_full_load_mode, mesh_to_data_factor, data, false, true);
+					view_mesh_box(
+							box,
+							lod,
+							lod_index,
+							is_full_load_mode,
+							mesh_to_data_factor,
+							data,
+							false,
+							true,
+							refinement_filter
+					);
 				} else {
 					// Remove refcount to just collisions
-					unview_mesh_box(box, lod, lod_index, lod_count, state, false, true);
+					unview_mesh_box(box, lod, lod_index, lod_count, state, false, true, refinement_filter);
 				}
 			}
 
 			if (paired_viewer.state.requires_visuals != paired_viewer.prev_state.requires_visuals) {
 				const Box3i box = new_mesh_box.clipped(prev_mesh_box);
 				if (paired_viewer.state.requires_visuals) {
-					view_mesh_box(box, lod, lod_index, is_full_load_mode, mesh_to_data_factor, data, true, false);
+					view_mesh_box(
+							box,
+							lod,
+							lod_index,
+							is_full_load_mode,
+							mesh_to_data_factor,
+							data,
+							true,
+							false,
+							refinement_filter
+					);
 				} else {
-					unview_mesh_box(box, lod, lod_index, lod_count, state, true, false);
+					unview_mesh_box(box, lod, lod_index, lod_count, state, true, false, refinement_filter);
 				}
 			}
 		}
@@ -1141,6 +1257,155 @@ void process_viewer_mesh_blocks_sliding_box(
 	}
 }
 
+// When the refinement mask or LOD changed, views the mesh blocks it now allows and unviews those it no longer allows,
+// within the boxes viewers had so far. Box changes are handled after that, with the new mask.
+void process_refinement_changes(
+		VoxelLodTerrainUpdateData::State &state,
+		const VoxelLodTerrainUpdateData::Settings &settings,
+		unsigned int lod_count,
+		bool is_full_load_mode,
+		bool can_load,
+		const VoxelData &data,
+		int data_block_size
+) {
+	VoxelLodTerrainUpdateData::ClipboxStreamingState &cs = state.clipbox_streaming;
+	const VoxelLodTerrainUpdateData::RefinementState &refinement = state.refinement;
+
+	const unsigned int new_refinement_lod = get_effective_refinement_lod(settings, lod_count);
+	const unsigned int old_refinement_lod = cs.applied_refinement_lod;
+
+	if (cs.applied_refinement_mask_version == refinement.mask_version && old_refinement_lod == new_refinement_lod) {
+		return;
+	}
+
+	ZN_PROFILE_SCOPE();
+
+	const RefinementFilter old_filter{ cs.applied_refinement_mask, old_refinement_lod };
+	const RefinementFilter new_filter{ refinement.mask, new_refinement_lod };
+
+	const int mesh_to_data_factor = (1 << settings.mesh_block_size_po2) / data_block_size;
+	// Only LODs below the refinement LOD are filtered
+	const unsigned int changed_lod_count = math::min(math::max(old_refinement_lod, new_refinement_lod), lod_count);
+
+	static thread_local StdVector<Vector3i> tls_blocks_to_view;
+	static thread_local StdVector<Vector3i> tls_blocks_to_unview;
+	static thread_local StdUnorderedSet<Vector3i> tls_parents_to_show;
+
+	for (const VoxelLodTerrainUpdateData::PairedViewer &paired_viewer : cs.paired_viewers) {
+		// Blocks of the previous boxes are the ones currently viewed
+		const VoxelLodTerrainUpdateData::PairedViewer::State &viewer_state = paired_viewer.prev_state;
+		if (!requires_meshes(viewer_state)) {
+			continue;
+		}
+
+		// From big to small LODs, like box changes
+		for (int lod_index = static_cast<int>(changed_lod_count) - 1; lod_index >= 0; --lod_index) {
+			const Box3i box = viewer_state.mesh_box_per_lod[lod_index];
+			if (box.is_empty()) {
+				continue;
+			}
+
+			tls_blocks_to_view.clear();
+			tls_blocks_to_unview.clear();
+
+			auto check_block = [&old_filter, &new_filter, lod_index](Vector3i bpos) {
+				const bool was_allowed = old_filter.is_allowed(bpos, lod_index);
+				const bool is_allowed = new_filter.is_allowed(bpos, lod_index);
+				if (was_allowed && !is_allowed) {
+					tls_blocks_to_unview.push_back(bpos);
+				} else if (!was_allowed && is_allowed) {
+					tls_blocks_to_view.push_back(bpos);
+				}
+			};
+
+			if (old_filter.is_filtered(lod_index) && new_filter.is_filtered(lod_index)) {
+				// Only children of nodes that entered or left the mask can change
+				const Box3i parent_box = box.downscaled(2);
+				auto check_children = [&box, &check_block](Vector3i parent_bpos) {
+					for (unsigned int child_index = 0; child_index < 8; ++child_index) {
+						const Vector3i child_bpos = LodOctree::get_child_position(parent_bpos, child_index);
+						if (box.contains(child_bpos)) {
+							check_block(child_bpos);
+						}
+					}
+				};
+				const unsigned int parent_lod_index = lod_index + 1;
+				old_filter.mask.for_each_node(
+						parent_lod_index,
+						[&parent_box, &new_filter, parent_lod_index, &check_children](Vector3i parent_bpos) {
+							if (parent_box.contains(parent_bpos) &&
+								!new_filter.mask.contains(parent_bpos, parent_lod_index)) {
+								check_children(parent_bpos);
+							}
+						}
+				);
+				new_filter.mask.for_each_node(
+						parent_lod_index,
+						[&parent_box, &old_filter, parent_lod_index, &check_children](Vector3i parent_bpos) {
+							if (parent_box.contains(parent_bpos) &&
+								!old_filter.mask.contains(parent_bpos, parent_lod_index)) {
+								check_children(parent_bpos);
+							}
+						}
+				);
+			} else {
+				// The refinement LOD changed, which is rare
+				box.for_each_cell(check_block);
+			}
+
+			if (tls_blocks_to_view.size() == 0 && tls_blocks_to_unview.size() == 0) {
+				continue;
+			}
+
+			VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
+			RWLockWrite wlock(lod.mesh_map_state.map_lock);
+
+			if (can_load) {
+				const Box3i bounds_in_data_blocks = data.get_bounds().downscaled(data.get_block_size() << lod_index);
+				for (const Vector3i bpos : tls_blocks_to_view) {
+					view_mesh_block(
+							bpos,
+							lod,
+							lod_index,
+							is_full_load_mode,
+							mesh_to_data_factor,
+							data,
+							viewer_state.requires_visuals,
+							viewer_state.requires_collisions,
+							bounds_in_data_blocks
+					);
+				}
+			}
+
+			if (tls_blocks_to_unview.size() > 0) {
+				tls_parents_to_show.clear();
+				for (const Vector3i bpos : tls_blocks_to_unview) {
+					unview_mesh_block(bpos, lod, viewer_state.requires_visuals, viewer_state.requires_collisions);
+					tls_parents_to_show.insert(bpos >> 1);
+				}
+				const unsigned int parent_lod_index = lod_index + 1;
+				if (parent_lod_index < lod_count) {
+					// Only changes block states, not the map, so no lock is needed
+					VoxelLodTerrainUpdateData::Lod &parent_lod = state.lods[parent_lod_index];
+					for (const Vector3i parent_bpos : tls_parents_to_show) {
+						show_parent_after_children_unviewed(
+								parent_bpos,
+								parent_lod,
+								lod,
+								viewer_state.requires_visuals,
+								viewer_state.requires_collisions
+						);
+					}
+				}
+			}
+		}
+	}
+
+	cs.applied_refinement_mask = refinement.mask;
+	cs.applied_refinement_mask_version = refinement.mask_version;
+	cs.applied_refinement_lod = new_refinement_lod;
+}
+
 void process_mesh_blocks_sliding_box(
 		VoxelLodTerrainUpdateData::State &state,
 		const VoxelLodTerrainUpdateData::Settings &settings,
@@ -1154,6 +1419,10 @@ void process_mesh_blocks_sliding_box(
 	ZN_PROFILE_SCOPE();
 
 	const int mesh_block_size_po2 = settings.mesh_block_size_po2;
+
+	// Views were already updated to the current mask
+	const RefinementFilter refinement_filter{ state.clipbox_streaming.applied_refinement_mask,
+											  state.clipbox_streaming.applied_refinement_lod };
 
 	// const int lod_distance_in_mesh_chunks = get_lod_distance_in_mesh_chunks(settings.lod_distance, mesh_block_size);
 
@@ -1173,7 +1442,8 @@ void process_mesh_blocks_sliding_box(
 					can_load,
 					is_full_load_mode,
 					mesh_to_data_factor,
-					data
+					data,
+					refinement_filter
 			);
 		}
 	}
@@ -1610,9 +1880,20 @@ void process_clipbox_streaming(
 			// created. If we let this happen before, mesh blocks will get created but we won't have a way to tell when
 			// to trigger meshing per block. If we need to do that in the future though, we could diff the "fully
 			// loaded" state and iterate all mesh blocks when it becomes true?
+			// Boxes are diffed against the previous update, so forget them. Otherwise, once loading completes, only
+			// the parts that enter range after that would get viewed.
+			for (VoxelLodTerrainUpdateData::PairedViewer &paired_viewer : state.clipbox_streaming.paired_viewers) {
+				fill(paired_viewer.state.mesh_box_per_lod, Box3i());
+				fill(paired_viewer.state.data_box_per_lod, Box3i());
+			}
+			remove_unpaired_viewers(unpaired_viewers_to_remove, state.clipbox_streaming.paired_viewers);
 			return;
 		}
 	}
+
+	process_refinement_changes(
+			state, settings, lod_count, !streaming_enabled, can_load, data, 1 << data_block_size_po2
+	);
 
 	process_mesh_blocks_sliding_box(
 			state, settings, bounds_in_voxels, lod_count, !streaming_enabled, can_load, data, 1 << data_block_size_po2

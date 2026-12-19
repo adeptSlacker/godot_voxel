@@ -799,7 +799,7 @@ void VoxelLodTerrain::set_refinement_lod(int p_lod_index) {
 	}
 	_update_data->wait_for_end_of_task();
 	_update_data->settings.refinement_lod = lod_index;
-	_update_data->state.octree_streaming.refinement_mask_dirty = true;
+	_update_data->state.refinement.mask_dirty = true;
 	_update_data->state.octree_streaming.force_update_octrees_next_update = true;
 #ifdef TOOLS_ENABLED
 	update_configuration_warnings();
@@ -2839,9 +2839,6 @@ void VoxelLodTerrain::get_configuration_warnings(PackedStringArray &warnings) co
 	}
 
 	if (get_refinement_lod() > 0) {
-		if (get_streaming_system() != STREAMING_SYSTEM_LEGACY_OCTREE) {
-			warnings.append(ZN_TTR("`refinement_lod` is only supported with the legacy octree streaming system."));
-		}
 		if (!is_full_load_mode_enabled()) {
 			warnings.append(ZN_TTR("`refinement_lod` requires `full_load_mode_enabled`, so edited areas are known "
 								   "and editable without being in view."));

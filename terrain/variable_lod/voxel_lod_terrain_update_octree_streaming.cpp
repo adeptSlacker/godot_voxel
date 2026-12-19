@@ -500,55 +500,6 @@ bool check_block_loaded_and_meshed(
 	return check_block_mesh_updated(state, data, *mesh_block, p_mesh_block_pos, lod_index, blocks_to_load, settings);
 }
 
-// Rebuilds the set of nodes allowed to split below the refinement LOD, from edited LOD 0 blocks.
-// Returns true if the mask was rebuilt.
-bool update_refinement_mask(
-		VoxelLodTerrainUpdateData::OctreeStreamingState &os,
-		const VoxelLodTerrainUpdateData::Settings &settings,
-		const VoxelData &data
-) {
-	const unsigned int lod_count = data.get_lod_count();
-
-	if (!settings.is_refinement_enabled()) {
-		if (os.refinement_mask.get_lod_count() != 0) {
-			os.refinement_mask.clear();
-			return true;
-		}
-		return false;
-	}
-
-	// Blocks loaded by the full load were edited before, so they refine too
-	const bool full_load_just_completed = data.is_full_load_completed() && !os.refinement_mask_built_after_full_load;
-
-	if (!os.refinement_mask_dirty && !full_load_just_completed && os.refinement_mask.get_lod_count() == lod_count) {
-		return false;
-	}
-
-	ZN_PROFILE_SCOPE();
-
-	const int mesh_block_size_po2 = settings.mesh_block_size_po2;
-	const int data_block_size_po2 = data.get_block_size_po2();
-	ZN_ASSERT_RETURN_V(mesh_block_size_po2 >= data_block_size_po2, false);
-	const int data_to_mesh_shift = mesh_block_size_po2 - data_block_size_po2;
-
-	static thread_local StdVector<Vector3i> tls_edited_mesh_blocks;
-	tls_edited_mesh_blocks.clear();
-
-	data.for_each_block_at_lod_r(
-			[data_to_mesh_shift](const Vector3i &bpos, const VoxelDataBlock &block) {
-				if (block.is_edited()) {
-					tls_edited_mesh_blocks.push_back(bpos >> data_to_mesh_shift);
-				}
-			},
-			0
-	);
-
-	os.refinement_mask.build(to_span(tls_edited_mesh_blocks), lod_count);
-	os.refinement_mask_dirty = false;
-	os.refinement_mask_built_after_full_load = data.is_full_load_completed();
-	return true;
-}
-
 void process_octrees_fitting(
 		VoxelLodTerrainUpdateData::State &state,
 		const VoxelLodTerrainUpdateData::Settings &settings,
@@ -562,10 +513,6 @@ void process_octrees_fitting(
 	const int mesh_block_size = 1 << settings.mesh_block_size_po2;
 	const int octree_leaf_node_size = mesh_block_size;
 	const unsigned int lod_count = data.get_lod_count();
-
-	if (update_refinement_mask(state.octree_streaming, settings, data)) {
-		state.octree_streaming.force_update_octrees_next_update = true;
-	}
 
 	const bool force_update_octrees = state.octree_streaming.force_update_octrees_next_update;
 	state.octree_streaming.force_update_octrees_next_update = false;
@@ -775,7 +722,7 @@ void process_octrees_fitting(
 									  lod_distance_octree_space,
 									  refinement_lod_distance_octree_space,
 									  refinement_lod,
-									  state.octree_streaming.refinement_mask,
+									  state.refinement.mask,
 									  relative_viewer_pos / octree_leaf_node_size,
 									  lods_to_update_transitions };
 		VoxelLodTerrainUpdateData::OctreeItem &item = octree_it->second;

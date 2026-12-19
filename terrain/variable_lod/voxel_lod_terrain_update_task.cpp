@@ -604,6 +604,57 @@ void process_changed_generated_areas(
 	state.changed_generated_areas.clear();
 }
 
+// Rebuilds the set of nodes allowed to split below the refinement LOD, from edited LOD 0 blocks.
+// Returns true if the mask was rebuilt.
+bool update_refinement_mask(
+		VoxelLodTerrainUpdateData::RefinementState &rs,
+		const VoxelLodTerrainUpdateData::Settings &settings,
+		const VoxelData &data
+) {
+	const unsigned int lod_count = data.get_lod_count();
+
+	if (!settings.is_refinement_enabled()) {
+		if (rs.mask.get_lod_count() != 0) {
+			rs.mask.clear();
+			++rs.mask_version;
+			return true;
+		}
+		return false;
+	}
+
+	// Blocks loaded by the full load were edited before, so they refine too
+	const bool full_load_just_completed = data.is_full_load_completed() && !rs.mask_built_after_full_load;
+
+	if (!rs.mask_dirty && !full_load_just_completed && rs.mask.get_lod_count() == lod_count) {
+		return false;
+	}
+
+	ZN_PROFILE_SCOPE();
+
+	const int mesh_block_size_po2 = settings.mesh_block_size_po2;
+	const int data_block_size_po2 = data.get_block_size_po2();
+	ZN_ASSERT_RETURN_V(mesh_block_size_po2 >= data_block_size_po2, false);
+	const int data_to_mesh_shift = mesh_block_size_po2 - data_block_size_po2;
+
+	static thread_local StdVector<Vector3i> tls_edited_mesh_blocks;
+	tls_edited_mesh_blocks.clear();
+
+	data.for_each_block_at_lod_r(
+			[data_to_mesh_shift](const Vector3i &bpos, const VoxelDataBlock &block) {
+				if (block.is_edited()) {
+					tls_edited_mesh_blocks.push_back(bpos >> data_to_mesh_shift);
+				}
+			},
+			0
+	);
+
+	rs.mask.build(to_span(tls_edited_mesh_blocks), lod_count);
+	rs.mask_dirty = false;
+	rs.mask_built_after_full_load = data.is_full_load_completed();
+	++rs.mask_version;
+	return true;
+}
+
 } // namespace
 
 void VoxelLodTerrainUpdateTask::send_block_save_requests(
@@ -652,7 +703,7 @@ void VoxelLodTerrainUpdateTask::flush_pending_lod_edits(
 
 	if (tls_modified_voxel_areas_lod0.size() > 0) {
 		// Edits can add refined areas
-		state.octree_streaming.refinement_mask_dirty = true;
+		state.refinement.mask_dirty = true;
 	}
 
 	// Update all data LODs
@@ -942,6 +993,10 @@ void VoxelLodTerrainUpdateTask::run(ThreadedTaskContext &ctx) {
 
 	// Other mesh updates
 	process_changed_generated_areas(state, settings, lod_count);
+
+	if (update_refinement_mask(state.refinement, settings, data)) {
+		state.octree_streaming.force_update_octrees_next_update = true;
+	}
 
 	static thread_local StdVector<VoxelData::BlockToSave> tls_data_blocks_to_save;
 	static thread_local StdVector<VoxelLodTerrainUpdateData::BlockToLoad> tls_data_blocks_to_load;
