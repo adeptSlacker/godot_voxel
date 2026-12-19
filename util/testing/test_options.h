@@ -13,6 +13,8 @@ public:
 	TestOptions(const Dictionary &options_dict);
 
 	bool can_run_print(const char *test_name) const;
+	// For benchmarks and other slow checks that only run when named in `includes`.
+	bool can_run_print_explicit(const char *test_name) const;
 
 private:
 	StdVector<StdString> _excludes;

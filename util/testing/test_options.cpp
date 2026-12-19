@@ -53,4 +53,19 @@ bool TestOptions::can_run_print(const char *test_name) const {
 	return true;
 }
 
+bool TestOptions::can_run_print_explicit(const char *test_name) const {
+	bool included = false;
+	for (const StdString &inc : _includes) {
+		if (inc == test_name) {
+			included = true;
+			break;
+		}
+	}
+	if (!included) {
+		ZN_PRINT_VERBOSE(format("Skipping test {}, it only runs when included explicitly", test_name));
+		return false;
+	}
+	return can_run_print(test_name);
+}
+
 } // namespace zylann::testing

@@ -7,6 +7,9 @@
 #include "../../meshers/transvoxel/transvoxel_cell_iterator.h"
 #include "../../meshers/transvoxel/voxel_mesher_transvoxel.h"
 #include "../../util/godot/classes/time.h"
+#include "../../util/io/log.h"
+#include "../../util/string/format.h"
+#include <algorithm>
 #include "../../util/testing/test_macros.h"
 
 namespace zylann::voxel::tests {
@@ -231,6 +234,135 @@ void test_normalmap_render_gpu() {
 	// slightly different images, even though they are functionally equivalent.
 	const float diff = L::compare(**cpu_atlas_image, **gpu_atlas_image);
 	ZN_TEST_ASSERT(diff < 0.1);
+}
+
+// Benchmark for GPU result readback. Not part of the regular test run: it only runs when named explicitly with
+// `includes`. It pushes rounds of detail texture tasks (one atlas download per task, in batches of the GPU runner)
+// and prints the wall time of each round, from push until every result is back on the CPU.
+void bench_gpu_detail_texture_readback() {
+	VoxelEngine::get_singleton().try_initialize_gpu_features();
+	ZN_TEST_ASSERT(VoxelEngine::get_singleton().has_gpu_device());
+
+	Ref<VoxelGeneratorGraph> generator;
+	generator.instantiate();
+	{
+		// Wavy plane, same as `test_normalmap_render_gpu`
+		pg::VoxelGraphFunction &g = **generator->get_main_function();
+		const uint32_t n_x = g.create_node(pg::VoxelGraphFunction::NODE_INPUT_X, Vector2());
+		const uint32_t n_y = g.create_node(pg::VoxelGraphFunction::NODE_INPUT_Y, Vector2());
+		const uint32_t n_z = g.create_node(pg::VoxelGraphFunction::NODE_INPUT_Z, Vector2());
+		const uint32_t n_add1 = g.create_node(pg::VoxelGraphFunction::NODE_ADD, Vector2());
+		const uint32_t n_add2 = g.create_node(pg::VoxelGraphFunction::NODE_ADD, Vector2());
+		const uint32_t n_add3 = g.create_node(pg::VoxelGraphFunction::NODE_ADD, Vector2());
+		const uint32_t n_sin1 = g.create_node(pg::VoxelGraphFunction::NODE_SIN, Vector2());
+		const uint32_t n_sin2 = g.create_node(pg::VoxelGraphFunction::NODE_SIN, Vector2());
+		const uint32_t n_out_sd = g.create_node(pg::VoxelGraphFunction::NODE_OUTPUT_SDF, Vector2());
+		g.add_connection(n_x, 0, n_sin1, 0);
+		g.add_connection(n_z, 0, n_sin2, 0);
+		g.add_connection(n_sin1, 0, n_add1, 0);
+		g.add_connection(n_sin2, 0, n_add1, 1);
+		g.add_connection(n_add1, 0, n_add2, 0);
+		g.add_connection(n_y, 0, n_add2, 1);
+		g.add_connection(n_add2, 0, n_add3, 0);
+		g.set_node_default_input(n_add3, 1, -1.5f);
+		g.add_connection(n_add3, 0, n_out_sd, 0);
+		pg::CompilationResult result = generator->compile(false);
+		ZN_TEST_ASSERT(result.success);
+	}
+	generator->compile_shaders();
+
+	Ref<VoxelMesherTransvoxel> mesher;
+	mesher.instantiate();
+
+	const int block_size = 16;
+	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+	voxels.create(Vector3iUtil::create(block_size + mesher->get_minimum_padding() + mesher->get_maximum_padding()));
+	const Vector3i origin_in_voxels;
+	generator->generate_block(VoxelGenerator::VoxelQueryData{ voxels, origin_in_voxels, 0 });
+
+	const VoxelMesher::Input mesher_input{ voxels, generator.ptr(), origin_in_voxels, 0, false, false, true };
+	VoxelMesher::Output mesher_output;
+	mesher->build(mesher_output, mesher_input);
+	ZN_TEST_ASSERT(!VoxelMesher::is_mesh_empty(mesher_output.surfaces));
+
+	const transvoxel::MeshArrays &mesh_arrays = VoxelMesherTransvoxel::get_mesh_cache_from_current_thread();
+	Span<const transvoxel::CellInfo> cell_infos = VoxelMesherTransvoxel::get_cell_info_from_current_thread();
+
+	DetailRenderingSettings settings;
+	settings.enabled = true;
+	settings.begin_lod_index = 0;
+	settings.max_deviation_degrees = 60;
+	settings.tile_resolution_min = 16;
+	settings.tile_resolution_max = 16;
+	settings.octahedral_encoding_enabled = false;
+
+	RenderDetailTextureTask nm_task;
+	nm_task.cell_iterator = make_unique_instance<TransvoxelCellIterator>(cell_infos);
+	append_array(nm_task.mesh_vertices, mesh_arrays.vertices);
+	append_array(nm_task.mesh_normals, mesh_arrays.normals);
+	append_array(nm_task.mesh_indices, mesh_arrays.indices);
+	nm_task.generator = generator;
+	nm_task.voxel_data = nullptr;
+	nm_task.mesh_block_size = Vector3iUtil::create(block_size);
+	nm_task.lod_index = 0;
+	nm_task.mesh_block_position = Vector3i();
+	nm_task.output_textures = make_shared_instance<DetailTextureOutput>();
+	nm_task.detail_texture_settings = settings;
+	nm_task.use_gpu = true;
+
+	const unsigned int tasks_per_round = 64;
+	const unsigned int round_count = 11; // The first one is a warmup and is not counted
+	StdVector<PackedByteArray> outputs;
+	outputs.resize(tasks_per_round);
+	StdVector<RenderDetailTextureGPUTask *> gpu_tasks;
+	StdVector<double> round_times_ms;
+
+	for (unsigned int round_index = 0; round_index < round_count; ++round_index) {
+		// Build the tasks up-front so their CPU-side preparation is not counted
+		gpu_tasks.clear();
+		for (unsigned int i = 0; i < tasks_per_round; ++i) {
+			outputs[i] = PackedByteArray();
+			RenderDetailTextureGPUTask *gpu_task = nm_task.make_gpu_task();
+			ZN_TEST_ASSERT(gpu_task != nullptr);
+			gpu_task->testing_output = &outputs[i];
+			gpu_tasks.push_back(gpu_task);
+		}
+
+		const uint64_t time_before = Time::get_singleton()->get_ticks_usec();
+		for (RenderDetailTextureGPUTask *gpu_task : gpu_tasks) {
+			VoxelEngine::get_singleton().push_gpu_task(gpu_task);
+		}
+		while (VoxelEngine::get_singleton().get_pending_gpu_tasks_count() > 0) {
+			Thread::sleep_usec(100);
+			ZN_TEST_ASSERT(Time::get_singleton()->get_ticks_usec() - time_before < 60'000'000);
+		}
+		const uint64_t time_after = Time::get_singleton()->get_ticks_usec();
+
+		for (const PackedByteArray &output : outputs) {
+			ZN_TEST_ASSERT(output.size() > 0);
+		}
+
+		const double ms = double(time_after - time_before) / 1000.0;
+		print_line(format("BENCH gpu_readback round={} tasks={} ms={}", round_index, tasks_per_round, ms));
+		if (round_index > 0) {
+			round_times_ms.push_back(ms);
+		}
+	}
+
+	double sum = 0.0;
+	for (const double ms : round_times_ms) {
+		sum += ms;
+	}
+	std::sort(round_times_ms.begin(), round_times_ms.end());
+	const double median = round_times_ms[round_times_ms.size() / 2];
+	print_line(format(
+			"BENCH gpu_readback summary tasks={} rounds={} mean_ms={} median_ms={} min_ms={}",
+			tasks_per_round,
+			round_times_ms.size(),
+			sum / double(round_times_ms.size()),
+			median,
+			round_times_ms[0]
+	));
 }
 
 } // namespace zylann::voxel::tests
