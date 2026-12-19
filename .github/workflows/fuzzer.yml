@@ -92,7 +92,12 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
           df -h
 
-      # NO-PIE is for more detailed bactraces with line symbols
+      # Same linker and flags as Godot's own GCC sanitizer CI build. Linking the
+      # ASan/UBSan editor with gold and -no-pie overflows 32-bit relocations, and
+      # debug symbols make the binary too large for the runner.
+      - name: Install mold linker
+        uses: rui314/setup-mold@v1
+
       - name: Compilation
         env:
           SCONS_CACHE: ${{github.workspace}}/.scons_cache/
@@ -103,7 +108,7 @@ jobs:
           #mkdir bin/
           #mv Godot_v4.0-beta3_linux.x86_64 bin/godot.linuxbsd.editor.dev.x86_64.san
 
-          scons target=editor use_ubsan=yes use_asan=yes linker=gold dev_build=yes CCFLAGS="-fpie" LINKFLAGS="-no-pie" "cache_path=${{github.workspace}}/.scons_cache/"
+          scons target=editor use_ubsan=yes use_asan=yes linker=mold dev_build=yes debug_symbols=no "cache_path=${{github.workspace}}/.scons_cache/"
 
       - uses: actions/upload-artifact@v4
         with:
