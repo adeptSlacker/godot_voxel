@@ -92,9 +92,8 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
           df -h
 
-      # Debug symbols stay on so sanitizer reports have function names and lines;
-      # they are not loaded at runtime, so they don't count toward the 2 GiB limit,
-      # and this job has plenty of disk once the cleanup step has run.
+      # Debug symbols stay off: a dev_build uses -g3, and with SCU units that ran
+      # the runner out of memory and got it shut down mid-compile.
       # Same linker and flags as Godot's own GCC sanitizer CI build. Linking the
       # ASan/UBSan editor with gold and -no-pie overflows 32-bit relocations. Even with mold the
       # sanitized image passes 2 GiB, so use an SCU build (as Godot's CI does) and
@@ -117,7 +116,7 @@ jobs:
           #mkdir bin/
           #mv Godot_v4.0-beta3_linux.x86_64 bin/godot.linuxbsd.editor.dev.x86_64.san
 
-          scons target=editor use_ubsan=yes use_asan=yes linker=mold dev_build=yes optimize=debug debug_symbols=yes scu_build=yes CCFLAGS="-mcmodel=medium" module_openxr_enabled=no module_raycast_enabled=no module_jolt_physics_enabled=no "cache_path=${{github.workspace}}/.scons_cache/"
+          scons target=editor use_ubsan=yes use_asan=yes linker=mold dev_build=yes optimize=debug debug_symbols=no scu_build=yes CCFLAGS="-mcmodel=medium" module_openxr_enabled=no module_raycast_enabled=no module_jolt_physics_enabled=no "cache_path=${{github.workspace}}/.scons_cache/"
 
       # Keep compiled objects even when linking fails, so the next run doesn't
       # rebuild everything from scratch.
