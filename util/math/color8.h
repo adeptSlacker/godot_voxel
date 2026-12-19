@@ -23,10 +23,22 @@ struct Color8 {
 	Color8(uint8_t p_r, uint8_t p_g, uint8_t p_b, uint8_t p_a) : r(p_r), g(p_g), b(p_b), a(p_a) {}
 
 	Color8(Color c) {
-		r = c.r * 255;
-		g = c.g * 255;
-		b = c.b * 255;
-		a = c.a * 255;
+		// Clamp first: converting an out-of-range float to uint8_t is undefined behavior.
+		r = to_u8(c.r);
+		g = to_u8(c.g);
+		b = to_u8(c.b);
+		a = to_u8(c.a);
+	}
+
+	static inline uint8_t to_u8(float v) {
+		// Also maps NaN to 0, since the comparisons are false for it.
+		if (!(v > 0.f)) {
+			return 0;
+		}
+		if (v >= 1.f) {
+			return 255;
+		}
+		return static_cast<uint8_t>(v * 255.f);
 	}
 
 	static inline Color8 from_u8(uint8_t v) {

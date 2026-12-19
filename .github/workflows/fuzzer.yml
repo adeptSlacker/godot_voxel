@@ -1,6 +1,10 @@
 name: 🐺️ Fuzzer
 on:
+  # A full ASan/UBSan editor build per run is expensive, so only fuzz master
+  # pushes and pull requests (not every push to every branch, which also
+  # doubled up with the pull_request run).
   push:
+    branches: [master]
   pull_request:
   schedule:
     - cron: '0 0 * * *'
@@ -41,12 +45,23 @@ jobs:
           sudo cp -f modules/voxel/misc/sources.list /etc/apt/sources.list
           sudo apt-get update
 
-      # Install all packages (except scons)
+      # Install all packages (scons is installed with pip below)
       - name: Configure dependencies
         run: |
           sudo apt-get install build-essential pkg-config libx11-dev libxcursor-dev \
-            libxinerama-dev libgl1-mesa-dev libglu-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev yasm scons \
+            libxinerama-dev libgl1-mesa-dev libglu-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev yasm \
             xvfb wget unzip
+
+      # Ubuntu's packaged SCons is too old for Godot 4.x (needs 4.4+), so use pip.
+      - name: Set up Python 3.x
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Configuring Python packages
+        run: |
+          python -m pip install scons
+          scons --version
 
       # Upload cache on completion and check it out now
       - name: Load .scons_cache directory
@@ -64,13 +79,33 @@ jobs:
       # Taken from here: https://github.com/orgs/community/discussions/26351#discussioncomment-3251595
       - name: Free disk space
         run: |
-          sudo swapoff -a
+          df -h
+          sudo swapoff -a || true
           sudo rm -f /swapfile
           sudo apt-get clean
-          docker rmi $(docker image ls -aq)
+          # Runner images may ship with no Docker images; `docker rmi` with no
+          # arguments exits non-zero, so only prune when there is something to remove.
+          if command -v docker >/dev/null 2>&1; then
+            docker image prune -af || true
+          fi
+          # Large preinstalled toolchains we never use.
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
           df -h
 
-      # NO-PIE is for more detailed bactraces with line symbols
+      # Debug symbols stay off: a dev_build uses -g3, and with SCU units that ran
+      # the runner out of memory and got it shut down mid-compile.
+      # Same linker and flags as Godot's own GCC sanitizer CI build. Linking the
+      # ASan/UBSan editor with gold and -no-pie overflows 32-bit relocations. Even with mold the
+      # sanitized image passes 2 GiB, so use an SCU build (as Godot's CI does) and
+      # the medium code model, which moves large data out of reach of 32-bit
+      # PC-relative relocations. With this module added the -O0 code alone still
+      # passes 2 GiB, so build with optimize=debug (-Og). Most of the image is
+      # sanitizer metadata in .data.rel.local spread over all of Godot, and the voxel
+      # module pushes it just past the limit, so also leave out large engine modules
+      # the fuzzer doesn't need (OpenXR, Embree raycast, Jolt physics).
+      - name: Install mold linker
+        uses: rui314/setup-mold@v1
+
       - name: Compilation
         env:
           SCONS_CACHE: ${{github.workspace}}/.scons_cache/
@@ -81,7 +116,37 @@ jobs:
           #mkdir bin/
           #mv Godot_v4.0-beta3_linux.x86_64 bin/godot.linuxbsd.editor.dev.x86_64.san
 
-          scons target=editor use_ubsan=yes use_asan=yes linker=gold dev_build=yes CCFLAGS="-fpie" LINKFLAGS="-no-pie" "cache_path=${{github.workspace}}/.scons_cache/"
+          scons target=editor use_ubsan=yes use_asan=yes linker=mold dev_build=yes optimize=debug debug_symbols=no scu_build=yes CCFLAGS="-mcmodel=medium" module_openxr_enabled=no module_raycast_enabled=no module_jolt_physics_enabled=no "cache_path=${{github.workspace}}/.scons_cache/"
+
+      # Keep compiled objects even when linking fails, so the next run doesn't
+      # rebuild everything from scratch.
+      - name: Save .scons_cache directory
+        if: always() && steps.fuzzer-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{github.workspace}}/.scons_cache/
+          key: ${{github.job}}-${{env.GODOT_BASE_BRANCH}}-${{github.ref}}-${{github.sha}}
+
+      # If the link fails, show which sections and symbols take the most space.
+      - name: Report largest sections and symbols
+        if: failure()
+        run: |
+          echo "== Total section sizes over all objects (bytes) =="
+          find . -name '*.o' -path '*san*' -print0 | xargs -0 size -A 2>/dev/null \
+            | awk 'NF==3 && $2 ~ /^[0-9]+$/ {sum[$1]+=$2} END {for (k in sum) print sum[k], k}' \
+            | sort -rn | head -n 25
+          echo "== Objects with the largest .data.rel.local =="
+          find . -name '*.o' -path '*san*' -print0 | xargs -0 -n 200 size -A 2>/dev/null \
+            | awk '/:[[:space:]]*\(ex/ {next} /^[^ ]+\.o +:/ {obj=$1} $1==".data.rel.local" {print $2, obj}' \
+            | sort -rn | head -n 30 || true
+          echo "== .data.rel.local by directory =="
+          find . -name '*.o' -path '*san*' -print0 | xargs -0 -n 200 size -A 2>/dev/null \
+            | awk '/^[^ ]+\.o +:/ {obj=$1; n=split(obj,a,"/"); d=a[2]"/"a[3]"/"a[4]"/"a[5]} $1==".data.rel.local" {sum[d]+=$2} END {for (k in sum) print sum[k], k}' \
+            | sort -rn | head -n 30 || true
+          echo "== Largest symbols =="
+          find . -name '*.o' -path '*san*' -print0 \
+            | xargs -0 -I{} sh -c 'nm -S --size-sort -C "{}" 2>/dev/null | tail -n 3 | sed "s|^|{} |"' \
+            | awk '{print strtonum("0x"$3), $0}' | sort -rn | head -n 40
 
       - uses: actions/upload-artifact@v4
         with:
@@ -162,14 +227,20 @@ jobs:
       - name: Copy results from fuzzer directory
         run: |
           mv fuzzer/results.txt . || true
-          mv fuzzer/CRASH_FOUND . || true
+          rm -f CRASH_THIS_RUN
+          if [ -f fuzzer/CRASH_FOUND ]; then
+            mv fuzzer/CRASH_FOUND .
+            touch CRASH_THIS_RUN
+          fi
           mv fuzzer/crash_reproduce.gd results.txt || true
 
       - name: Run reproducer Headless
         run: |
           echo "extends Node" > temp.txt
           echo "func _process(delta):" >> temp.txt
-          if [ -f results.txt ]; then
+          # Only minimize when this run actually crashed; otherwise the script is just
+          # the whole (possibly truncated) call log, which the reproducer can't parse.
+          if [ -f CRASH_THIS_RUN ] && [ -f results.txt ]; then
             cat temp.txt results.txt > fuzzer/Node.gd.test || true
             UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 3600 ./reproducer bin/godot.linuxbsd.editor.dev.x86_64.san 60_50 fuzzer --headless
           fi
@@ -198,14 +269,20 @@ jobs:
       - name: Copy results from fuzzer directory
         run: |
           mv fuzzer/results.txt . || true
-          mv fuzzer/CRASH_FOUND . || true
+          rm -f CRASH_THIS_RUN
+          if [ -f fuzzer/CRASH_FOUND ]; then
+            mv fuzzer/CRASH_FOUND .
+            touch CRASH_THIS_RUN
+          fi
           mv fuzzer/crash_reproduce.gd results.txt || true
 
       - name: Run reproducer GLES3
         run: |
           echo "extends Node" > temp.txt
           echo "func _process(delta):" >> temp.txt
-          if [ -f results.txt ]; then
+          # Only minimize when this run actually crashed; otherwise the script is just
+          # the whole (possibly truncated) call log, which the reproducer can't parse.
+          if [ -f CRASH_THIS_RUN ] && [ -f results.txt ]; then
             cat temp.txt results.txt > fuzzer/Node.gd.test || true
             UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 3600 ./reproducer bin/godot.linuxbsd.editor.dev.x86_64.san 60_50 fuzzer --rendering-driver opengl3 --audio-driver Dummy
           fi
@@ -233,14 +310,20 @@ jobs:
       - name: Copy results from fuzzer directory
         run: |
           mv fuzzer/results.txt . || true
-          mv fuzzer/CRASH_FOUND . || true
+          rm -f CRASH_THIS_RUN
+          if [ -f fuzzer/CRASH_FOUND ]; then
+            mv fuzzer/CRASH_FOUND .
+            touch CRASH_THIS_RUN
+          fi
           mv fuzzer/crash_reproduce.gd results.txt || true
 
       - name: Run reproducer Vulkan
         run: |
           echo "extends Node" > temp.txt
           echo "func _process(delta):" >> temp.txt
-          if [ -f results.txt ]; then
+          # Only minimize when this run actually crashed; otherwise the script is just
+          # the whole (possibly truncated) call log, which the reproducer can't parse.
+          if [ -f CRASH_THIS_RUN ] && [ -f results.txt ]; then
             cat temp.txt results.txt > fuzzer/Node.gd.test || true
             VK_ICD_FILENAMES=$(pwd)/vk_swiftshader_icd.json UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 3600 ./reproducer bin/godot.linuxbsd.editor.dev.x86_64.san 60_50 fuzzer --rendering-driver opengl3 --audio-driver Dummy
           fi
