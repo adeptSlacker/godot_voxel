@@ -75,13 +75,23 @@ jobs:
 
       # macOS builds depend on Vulkan SDK
       - name: Setup Vulkan SDK
+        id: vulkan-sdk
         run: |
           sh misc/scripts/install_vulkan_sdk_macos.sh
+          # Recent SDKs are not where Godot's MoltenVK detection looks, so point SCons at the xcframework directly
+          mvk_lib=$(find "$HOME/VulkanSDK" -name libMoltenVK.a -path "*MoltenVK.xcframework/macos-arm64_x86_64/*" | head -n 1)
+          if [ -z "$mvk_lib" ]; then
+            find "$HOME/VulkanSDK" -maxdepth 6 -iname "*moltenvk*"
+            echo "::error::libMoltenVK.a not found in the installed Vulkan SDK"
+            exit 1
+          fi
+          echo "Using MoltenVK from $mvk_lib"
+          echo "MVK_XCFRAMEWORK=$(dirname "$(dirname "$mvk_lib")")" >> "$GITHUB_OUTPUT"
 
       # We should always be explicit with our flags usage here since it's gonna be sure to always set those flags
       - name: Compilation
         run: |
-          scons arch=${{matrix.arch}} verbose=yes warnings=extra werror=yes strict_checks=yes platform=macos tests=no target=${{matrix.target}} dev_build=no production=yes "cache_path=${{github.workspace}}/.scons_cache/" cache_limit=${{env.SCONS_CACHE_LIMIT_GB}}
+          scons arch=${{matrix.arch}} verbose=yes warnings=extra werror=yes strict_checks=yes platform=macos tests=no target=${{matrix.target}} dev_build=no production=yes "vulkan_sdk_path=${{ steps.vulkan-sdk.outputs.MVK_XCFRAMEWORK }}" "cache_path=${{github.workspace}}/.scons_cache/" cache_limit=${{env.SCONS_CACHE_LIMIT_GB}}
           
       # Make build available
       - uses: actions/upload-artifact@v4
