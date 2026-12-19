@@ -150,6 +150,9 @@ jobs:
       - name: Create editor .app bundle
         run: | 
           cp -r misc/dist/macos_tools.app ./macos_editor.app
+          # Godot 4.8 ships per-architecture plists next to Info.plist. They are unsealed files that codesign rejects,
+          # and a universal bundle only needs Info.plist.
+          rm -f macos_editor.app/Contents/Info_*.plist
           mkdir -p macos_editor.app/Contents/MacOS
           cp bin/godot.macos.editor.universal macos_editor.app/Contents/MacOS/Godot
           chmod +x macos_editor.app/Contents/MacOS/Godot
