@@ -98,7 +98,10 @@ jobs:
       # sanitized image passes 2 GiB, so use an SCU build (as Godot's CI does) and
       # the medium code model, which moves large data out of reach of 32-bit
       # PC-relative relocations. With this module added the -O0 code alone still
-      # passes 2 GiB, so build with optimize=debug (-Og).
+      # passes 2 GiB, so build with optimize=debug (-Og). Most of the image is
+      # sanitizer metadata in .data.rel.local spread over all of Godot, and the voxel
+      # module pushes it just past the limit, so also leave out large engine modules
+      # the fuzzer doesn't need (OpenXR, Embree raycast, Jolt physics).
       - name: Install mold linker
         uses: rui314/setup-mold@v1
 
@@ -112,7 +115,7 @@ jobs:
           #mkdir bin/
           #mv Godot_v4.0-beta3_linux.x86_64 bin/godot.linuxbsd.editor.dev.x86_64.san
 
-          scons target=editor use_ubsan=yes use_asan=yes linker=mold dev_build=yes optimize=debug debug_symbols=no scu_build=yes CCFLAGS="-mcmodel=medium" "cache_path=${{github.workspace}}/.scons_cache/"
+          scons target=editor use_ubsan=yes use_asan=yes linker=mold dev_build=yes optimize=debug debug_symbols=no scu_build=yes CCFLAGS="-mcmodel=medium" module_openxr_enabled=no module_raycast_enabled=no module_jolt_physics_enabled=no "cache_path=${{github.workspace}}/.scons_cache/"
 
       # Keep compiled objects even when linking fails, so the next run doesn't
       # rebuild everything from scratch.
