@@ -604,6 +604,85 @@ void process_changed_generated_areas(
 	state.changed_generated_areas.clear();
 }
 
+// Rebuilds the set of nodes allowed to split below the refinement LOD, from edited LOD 0 blocks.
+// Returns true if the mask was rebuilt.
+bool update_refinement_mask(
+		VoxelLodTerrainUpdateData::RefinementState &rs,
+		const VoxelLodTerrainUpdateData::Settings &settings,
+		const VoxelData &data
+) {
+	const unsigned int lod_count = data.get_lod_count();
+
+	static thread_local StdVector<Vector3i> tls_new_edited_data_blocks;
+	tls_new_edited_data_blocks.clear();
+	{
+		MutexLock mlock(rs.new_edited_lod0_data_blocks_mutex);
+		append_array(tls_new_edited_data_blocks, rs.new_edited_lod0_data_blocks);
+		rs.new_edited_lod0_data_blocks.clear();
+	}
+
+	if (!settings.is_refinement_enabled()) {
+		rs.edited_lod0_mesh_blocks.clear();
+		if (rs.mask.get_lod_count() != 0) {
+			rs.mask.clear();
+			++rs.mask_version;
+			return true;
+		}
+		return false;
+	}
+
+	const int mesh_block_size_po2 = settings.mesh_block_size_po2;
+	const int data_block_size_po2 = data.get_block_size_po2();
+	ZN_ASSERT_RETURN_V(mesh_block_size_po2 >= data_block_size_po2, false);
+	const int data_to_mesh_shift = mesh_block_size_po2 - data_block_size_po2;
+
+	// Blocks loaded by the full load were edited before, so they refine too
+	const bool full_load_just_completed = data.is_full_load_completed() && !rs.mask_built_after_full_load;
+
+	bool changed = false;
+
+	if (rs.mask_dirty || full_load_just_completed || rs.mask.get_lod_count() != lod_count) {
+		ZN_PROFILE_SCOPE_NAMED("List edited blocks");
+		// Settings changed, list edited blocks again. In streaming mode, this only finds loaded blocks. Others are
+		// added back when they load.
+		rs.edited_lod0_mesh_blocks.clear();
+		data.for_each_block_at_lod_r(
+				[&rs, data_to_mesh_shift](const Vector3i &bpos, const VoxelDataBlock &block) {
+					if (block.is_edited()) {
+						rs.edited_lod0_mesh_blocks.insert(bpos >> data_to_mesh_shift);
+					}
+				},
+				0
+		);
+		rs.mask_dirty = false;
+		rs.mask_built_after_full_load = data.is_full_load_completed();
+		changed = true;
+	}
+
+	for (const Vector3i bpos : tls_new_edited_data_blocks) {
+		if (rs.edited_lod0_mesh_blocks.insert(bpos >> data_to_mesh_shift).second) {
+			changed = true;
+		}
+	}
+
+	if (!changed) {
+		return false;
+	}
+
+	ZN_PROFILE_SCOPE();
+
+	static thread_local StdVector<Vector3i> tls_edited_mesh_blocks;
+	tls_edited_mesh_blocks.clear();
+	tls_edited_mesh_blocks.reserve(rs.edited_lod0_mesh_blocks.size());
+	for (const Vector3i bpos : rs.edited_lod0_mesh_blocks) {
+		tls_edited_mesh_blocks.push_back(bpos);
+	}
+
+	rs.mask.build(to_span(tls_edited_mesh_blocks), lod_count);
+	++rs.mask_version;
+	return true;
+}
+
 } // namespace
 
 void VoxelLodTerrainUpdateTask::send_block_save_requests(
@@ -651,8 +730,15 @@ void VoxelLodTerrainUpdateTask::flush_pending_lod_edits(
 	}
 
 	if (tls_modified_voxel_areas_lod0.size() > 0) {
-		// Edits can add refined areas
-		state.octree_streaming.refinement_mask_dirty = true;
+		// Edits can add refined areas. Areas are used rather than blocks to LOD, because blocks already waiting for
+		// LOD updates are not listed again.
+		const int data_block_size = data.get_block_size();
+		MutexLock mlock(state.refinement.new_edited_lod0_data_blocks_mutex);
+		for (const Box3i voxel_box : tls_modified_voxel_areas_lod0) {
+			voxel_box.clipped(data.get_bounds()).downscaled(data_block_size).for_each_cell([&state](Vector3i bpos) {
+				state.refinement.new_edited_lod0_data_blocks.push_back(bpos);
+			});
+		}
 	}
 
 	// Update all data LODs
@@ -942,6 +1028,10 @@ void VoxelLodTerrainUpdateTask::run(ThreadedTaskContext &ctx) {
 
 	// Other mesh updates
 	process_changed_generated_areas(state, settings, lod_count);
+
+	if (update_refinement_mask(state.refinement, settings, data)) {
+		state.octree_streaming.force_update_octrees_next_update = true;
+	}
 
 	static thread_local StdVector<VoxelData::BlockToSave> tls_data_blocks_to_save;
 	static thread_local StdVector<VoxelLodTerrainUpdateData::BlockToLoad> tls_data_blocks_to_load;
