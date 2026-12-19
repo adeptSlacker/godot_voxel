@@ -94,7 +94,10 @@ jobs:
 
       # Same linker and flags as Godot's own GCC sanitizer CI build. Linking the
       # ASan/UBSan editor with gold and -no-pie overflows 32-bit relocations, and
-      # debug symbols make the binary too large for the runner.
+      # debug symbols make the binary too large for the runner. Even with mold the
+      # sanitized image passes 2 GiB, so use an SCU build (as Godot's CI does) and
+      # the medium code model, which moves large data out of reach of 32-bit
+      # PC-relative relocations.
       - name: Install mold linker
         uses: rui314/setup-mold@v1
 
@@ -108,7 +111,7 @@ jobs:
           #mkdir bin/
           #mv Godot_v4.0-beta3_linux.x86_64 bin/godot.linuxbsd.editor.dev.x86_64.san
 
-          scons target=editor use_ubsan=yes use_asan=yes linker=mold dev_build=yes debug_symbols=no "cache_path=${{github.workspace}}/.scons_cache/"
+          scons target=editor use_ubsan=yes use_asan=yes linker=mold dev_build=yes debug_symbols=no scu_build=yes CCFLAGS="-mcmodel=medium" "cache_path=${{github.workspace}}/.scons_cache/"
 
       - uses: actions/upload-artifact@v4
         with:
