@@ -114,6 +114,28 @@ jobs:
 
           scons target=editor use_ubsan=yes use_asan=yes linker=mold dev_build=yes optimize=debug debug_symbols=no scu_build=yes CCFLAGS="-mcmodel=medium" "cache_path=${{github.workspace}}/.scons_cache/"
 
+      # Keep compiled objects even when linking fails, so the next run doesn't
+      # rebuild everything from scratch.
+      - name: Save .scons_cache directory
+        if: always() && steps.fuzzer-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{github.workspace}}/.scons_cache/
+          key: ${{github.job}}-${{env.GODOT_BASE_BRANCH}}-${{github.ref}}-${{github.sha}}
+
+      # If the link fails, show which sections and symbols take the most space.
+      - name: Report largest sections and symbols
+        if: failure()
+        run: |
+          echo "== Total section sizes over all objects (bytes) =="
+          find . -name '*.o' -path '*san*' -print0 | xargs -0 size -A 2>/dev/null \
+            | awk 'NF==3 && $2 ~ /^[0-9]+$/ {sum[$1]+=$2} END {for (k in sum) print sum[k], k}' \
+            | sort -rn | head -n 25
+          echo "== Largest symbols =="
+          find . -name '*.o' -path '*san*' -print0 \
+            | xargs -0 -I{} sh -c 'nm -S --size-sort -C "{}" 2>/dev/null | tail -n 3 | sed "s|^|{} |"' \
+            | awk '{print strtonum("0x"$3), $0}' | sort -rn | head -n 40
+
       - uses: actions/upload-artifact@v4
         with:
           name: godot-linux
