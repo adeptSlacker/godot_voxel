@@ -64,6 +64,13 @@ namespace zylann::voxel::tests {
 		fname();                                                                                                       \
 	}
 
+// Only runs when named in the `includes` option, because it is slow or only meaningful on specific hardware.
+#define VOXEL_BENCHMARK(fname)                                                                                         \
+	if (options.can_run_print_explicit(#fname)) {                                                                      \
+		ZN_PROFILE_SCOPE_NAMED(#fname);                                                                                \
+		fname();                                                                                                       \
+	}
+
 void run_voxel_tests(const testing::TestOptions &options) {
 	print_line("------------ Voxel tests begin -------------");
 
@@ -168,6 +175,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 #ifdef VOXEL_ENABLE_GPU
 	VOXEL_TEST(test_normalmap_render_gpu);
+	VOXEL_BENCHMARK(bench_gpu_detail_texture_readback);
 #endif
 #endif
 	VOXEL_TEST(test_slot_map);
