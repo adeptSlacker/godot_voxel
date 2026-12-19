@@ -73,16 +73,18 @@ jobs:
           python --version
           scons --version
 
-      # macOS builds depend on Vulkan SDK
-      - name: Setup Vulkan SDK
+      # macOS builds link MoltenVK statically. Vulkan SDK 1.4.370+ no longer ships the static library, so take it
+      # from MoltenVK's own release instead.
+      - name: Setup MoltenVK
         id: vulkan-sdk
         run: |
-          sh misc/scripts/install_vulkan_sdk_macos.sh
-          # Recent SDKs are not where Godot's MoltenVK detection looks, so point SCons at the xcframework directly
-          mvk_lib=$(find "$HOME/VulkanSDK" -name libMoltenVK.a -path "*MoltenVK.xcframework/macos-arm64_x86_64/*" | head -n 1)
+          curl -fsSL "https://github.com/KhronosGroup/MoltenVK/releases/latest/download/MoltenVK-macos.tar" -o "$RUNNER_TEMP/MoltenVK-macos.tar"
+          mkdir -p "$RUNNER_TEMP/moltenvk"
+          tar -xf "$RUNNER_TEMP/MoltenVK-macos.tar" -C "$RUNNER_TEMP/moltenvk"
+          mvk_lib=$(find "$RUNNER_TEMP/moltenvk" -name libMoltenVK.a -path "*MoltenVK.xcframework/macos-arm64_x86_64/*" | head -n 1)
           if [ -z "$mvk_lib" ]; then
-            find "$HOME/VulkanSDK" -maxdepth 6 -iname "*moltenvk*"
-            echo "::error::libMoltenVK.a not found in the installed Vulkan SDK"
+            find "$RUNNER_TEMP/moltenvk" -maxdepth 5
+            echo "::error::libMoltenVK.a not found in the MoltenVK release"
             exit 1
           fi
           echo "Using MoltenVK from $mvk_lib"
