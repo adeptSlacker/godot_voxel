@@ -11,7 +11,7 @@
 #
 # Environment variables (all optional):
 #   GODOT_DIR    Existing Godot 4.8 source tree to build in. Default: clones 4.8-stable into work_dir/godot.
-#                Its modules/voxel is replaced with a symlink to work_dir/voxel.
+#                Its modules/voxel is replaced with a symlink to work_dir/voxel (on Windows, with the module clone itself).
 #   VOXEL_REPO   Module repository. Default: https://github.com/adeptSlacker/godot_voxel.git
 #   VOXEL_REF    Branch or commit to benchmark. Default: master
 #   C1_MERGE     Merge commit of the async readback change to revert for the "before" build. Default: d270fc3
@@ -40,14 +40,21 @@ fi
 case "$(uname -s)" in
 	Linux*) PLATFORM=linuxbsd; SCONS_PLATFORM_ARGS="accesskit=no" ;;
 	Darwin*) PLATFORM=macos; SCONS_PLATFORM_ARGS="" ;;
-	MINGW* | MSYS* | CYGWIN*) PLATFORM=windows; SCONS_PLATFORM_ARGS="" ;;
+	# The benchmark uses Vulkan, so skip the Direct3D 12 and ANGLE SDKs that Godot otherwise requires
+	MINGW* | MSYS* | CYGWIN*) PLATFORM=windows; SCONS_PLATFORM_ARGS="d3d12=no angle=no accesskit=no" ;;
 	*) echo "Unsupported OS: $(uname -s)" >&2; exit 1 ;;
 esac
+
+# On Windows, `python3` can be the Microsoft Store placeholder, so prefer one that actually runs
+PYTHON=python3
+if ! python3 -c "" >/dev/null 2>&1; then
+	PYTHON=python
+fi
 
 if command -v scons >/dev/null 2>&1; then
 	SCONS=(scons)
 else
-	SCONS=(python3 -m SCons)
+	SCONS=("$PYTHON" -m SCons)
 fi
 
 mkdir -p "$WORK_DIR"
@@ -61,7 +68,28 @@ log() {
 
 # --- Sources ---
 
-VOXEL_DIR="$WORK_DIR/voxel"
+if [[ -z "${GODOT_DIR:-}" ]]; then
+	GODOT_DIR="$WORK_DIR/godot"
+	if [[ ! -d "$GODOT_DIR/.git" ]]; then
+		log "Cloning Godot 4.8-stable"
+		git clone --depth 1 --branch 4.8-stable https://github.com/godotengine/godot.git "$GODOT_DIR"
+	fi
+fi
+GODOT_DIR="$(cd "$GODOT_DIR" && pwd)"
+
+if [[ "$PLATFORM" == windows ]]; then
+	# Git Bash's `ln -s` copies instead of linking, which would make both builds use the same code. Keep the module
+	# clone inside Godot instead.
+	VOXEL_DIR="$GODOT_DIR/modules/voxel"
+	if [[ -e "$VOXEL_DIR" && ! -d "$VOXEL_DIR/.git" ]]; then
+		rm -rf "$VOXEL_DIR"
+	fi
+else
+	VOXEL_DIR="$WORK_DIR/voxel"
+	rm -rf "$GODOT_DIR/modules/voxel"
+	ln -s "$VOXEL_DIR" "$GODOT_DIR/modules/voxel"
+fi
+
 if [[ ! -d "$VOXEL_DIR/.git" ]]; then
 	log "Cloning $VOXEL_REPO"
 	git clone "$VOXEL_REPO" "$VOXEL_DIR"
@@ -75,18 +103,6 @@ if ! git -C "$VOXEL_DIR" grep -q bench_gpu_detail_texture_readback HEAD -- tests
 	echo "$VOXEL_REF ($VOXEL_COMMIT) has no bench_gpu_detail_texture_readback test." >&2
 	exit 1
 fi
-
-if [[ -z "${GODOT_DIR:-}" ]]; then
-	GODOT_DIR="$WORK_DIR/godot"
-	if [[ ! -d "$GODOT_DIR/.git" ]]; then
-		log "Cloning Godot 4.8-stable"
-		git clone --depth 1 --branch 4.8-stable https://github.com/godotengine/godot.git "$GODOT_DIR"
-	fi
-fi
-GODOT_DIR="$(cd "$GODOT_DIR" && pwd)"
-
-rm -rf "$GODOT_DIR/modules/voxel"
-ln -s "$VOXEL_DIR" "$GODOT_DIR/modules/voxel"
 
 # --- Builds ---
 
@@ -195,7 +211,7 @@ done
 
 ADAPTER="$(grep -m1 'BENCH adapter=' "$LOG_DIR/run-after-1.log" | sed 's/^BENCH adapter=//')"
 
-python3 - "$RESULTS" "$VOXEL_COMMIT" "$C1_MERGE" "$ADAPTER" <<'EOF'
+"$PYTHON" - "$RESULTS" "$VOXEL_COMMIT" "$C1_MERGE" "$ADAPTER" <<'EOF'
 import re, sys, statistics
 path, commit, c1, adapter = sys.argv[1:5]
 runs = {"before": [], "after": []}
