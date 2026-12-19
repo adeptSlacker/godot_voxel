@@ -131,6 +131,14 @@ jobs:
           find . -name '*.o' -path '*san*' -print0 | xargs -0 size -A 2>/dev/null \
             | awk 'NF==3 && $2 ~ /^[0-9]+$/ {sum[$1]+=$2} END {for (k in sum) print sum[k], k}' \
             | sort -rn | head -n 25
+          echo "== Objects with the largest .data.rel.local =="
+          find . -name '*.o' -path '*san*' -print0 | xargs -0 -n 200 size -A 2>/dev/null \
+            | awk '/:[[:space:]]*\(ex/ {next} /^[^ ]+\.o +:/ {obj=$1} $1==".data.rel.local" {print $2, obj}' \
+            | sort -rn | head -n 30 || true
+          echo "== .data.rel.local by directory =="
+          find . -name '*.o' -path '*san*' -print0 | xargs -0 -n 200 size -A 2>/dev/null \
+            | awk '/^[^ ]+\.o +:/ {obj=$1; n=split(obj,a,"/"); d=a[2]"/"a[3]"/"a[4]"/"a[5]} $1==".data.rel.local" {sum[d]+=$2} END {for (k in sum) print sum[k], k}' \
+            | sort -rn | head -n 30 || true
           echo "== Largest symbols =="
           find . -name '*.o' -path '*san*' -print0 \
             | xargs -0 -I{} sh -c 'nm -S --size-sort -C "{}" 2>/dev/null | tail -n 3 | sed "s|^|{} |"' \
