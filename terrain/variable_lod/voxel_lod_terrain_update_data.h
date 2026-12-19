@@ -74,7 +74,7 @@ struct VoxelLodTerrainUpdateData {
 		float lod_distance = 0.f;
 		// Distance between the end of LOD0 and the end of LOD1, carried over to other LODs
 		float secondary_lod_distance = 0.f;
-		// When above 0, nodes of this LOD and finer only split where voxels were edited (octree streaming only).
+		// When above 0, nodes of this LOD and finer only split where voxels were edited.
 		// Unedited areas stop at this LOD, edited areas refine down to LOD 0.
 		uint8_t refinement_lod = 0;
 		// Split distance of nodes that split because of edits. Can be larger than `lod_distance`, because only
@@ -279,13 +279,6 @@ struct VoxelLodTerrainUpdateData {
 		bool had_blocked_octree_nodes_previous_update = false;
 
 		bool force_update_octrees_next_update = false;
-
-		// Nodes allowed to split below `Settings::refinement_lod`, built from edited LOD 0 blocks.
-		RefinementMask refinement_mask;
-		// Set when edits or settings may have changed the mask.
-		bool refinement_mask_dirty = true;
-		// The full load of the stream adds edited blocks, so the mask is rebuilt when it completes.
-		bool refinement_mask_built_after_full_load = false;
 	};
 
 	// Paired viewers are VoxelViewers which intersect with the boundaries of the volume
@@ -317,8 +310,32 @@ struct VoxelLodTerrainUpdateData {
 		bool collision;
 	};
 
+	struct RefinementState {
+		// Nodes allowed to split below `Settings::refinement_lod`, built from edited LOD 0 blocks.
+		RefinementMask mask;
+		// Mesh block positions of LOD 0 known to contain edited voxels. Grows with edits and with edited blocks loaded
+		// from the stream, so the mask also covers edits that are only loaded when viewers come close.
+		StdUnorderedSet<Vector3i> edited_lod0_mesh_blocks;
+		// LOD 0 data blocks that were edited or loaded from the stream since the last update. Written by the main
+		// thread and the update task.
+		StdVector<Vector3i> new_edited_lod0_data_blocks;
+		BinaryMutex new_edited_lod0_data_blocks_mutex;
+		// Set when settings changed, so edited blocks are listed again from loaded data.
+		bool mask_dirty = true;
+		// The full load of the stream adds edited blocks, so the mask is rebuilt when it completes.
+		bool mask_built_after_full_load = false;
+		// Incremented each time `mask` is rebuilt.
+		uint32_t mask_version = 0;
+	};
+
 	struct ClipboxStreamingState {
 		StdVector<PairedViewer> paired_viewers;
+
+		// Mesh blocks finer than `refinement_lod` are only viewed where the refinement mask allows them. These are the
+		// mask and refinement LOD that current views were filtered with, so they can be diffed when either changes.
+		RefinementMask applied_refinement_mask;
+		uint32_t applied_refinement_mask_version = 0;
+		uint8_t applied_refinement_lod = 0;
 		// Vector3i viewer_pos_in_lod0_voxels_previous_update;
 		// int lod_distance_in_data_chunks_previous_update = 0;
 		// int lod_distance_in_mesh_chunks_previous_update = 0;
@@ -353,6 +370,7 @@ struct VoxelLodTerrainUpdateData {
 	struct State {
 		OctreeStreamingState octree_streaming;
 		ClipboxStreamingState clipbox_streaming;
+		RefinementState refinement;
 
 		FixedArray<Lod, constants::MAX_LOD> lods;
 

@@ -30,6 +30,17 @@ public:
 		return level.find(block_pos) != level.end();
 	}
 
+	// Calls `f(Vector3i block_pos)` for each node of `lod_index` that may split, in no particular order.
+	template <typename F>
+	void for_each_node(unsigned int lod_index, F f) const {
+		if (lod_index == 0 || lod_index >= _lod_count) {
+			return;
+		}
+		for (const Vector3i pos : _levels[lod_index]) {
+			f(pos);
+		}
+	}
+
 	unsigned int get_node_count(unsigned int lod_index) const {
 		return lod_index < _lod_count ? _levels[lod_index].size() : 0;
 	}

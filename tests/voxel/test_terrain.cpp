@@ -652,16 +652,27 @@ bool lod_terrain_has_visible_mesh_at_lod(const VoxelLodTerrain &terrain, unsigne
 
 } // namespace
 
-void test_voxel_lod_terrain_refinement_only_around_edits() {
-	if (!can_run_terrain_tests()) {
-		return;
-	}
-	VoxelLodTerrain *terrain_node =
-			create_voxel_lod_terrain(VoxelLodTerrain::STREAMING_SYSTEM_LEGACY_OCTREE, false, Ref<VoxelStream>());
+namespace {
+
+VoxelLodTerrain *create_refined_voxel_lod_terrain(
+		VoxelLodTerrain::StreamingSystem streaming_system,
+		bool full_load_mode,
+		Ref<VoxelStreamMemory> stream
+) {
+	VoxelLodTerrain *terrain_node = create_voxel_lod_terrain(streaming_system, false, stream);
 	terrain_node->set_lod_count(4);
-	terrain_node->set_full_load_mode_enabled(true);
+	terrain_node->set_full_load_mode_enabled(full_load_mode);
 	terrain_node->set_refinement_lod(2);
-	ScopedNode<VoxelLodTerrain> terrain(terrain_node);
+	return terrain_node;
+}
+
+// Without full load mode, `stream` must be valid: edits are saved when the viewer leaves.
+void test_voxel_lod_terrain_refinement_only_around_edits(
+		VoxelLodTerrain::StreamingSystem streaming_system,
+		bool full_load_mode,
+		Ref<VoxelStreamMemory> stream
+) {
+	ScopedNode<VoxelLodTerrain> terrain(create_refined_voxel_lod_terrain(streaming_system, full_load_mode, stream));
 	TestViewer viewer(Vector3(0, SURFACE_HEIGHT, 0), 128, false);
 
 	// Unedited terrain stops at the refinement LOD, even next to the viewer.
@@ -679,6 +690,9 @@ void test_voxel_lod_terrain_refinement_only_around_edits() {
 
 	// Editing refines the edited block down to LOD 0
 	Ref<VoxelTool> vt = terrain->get_voxel_tool();
+	const Box3i edited_box = Box3i::from_center_extents(EDITED_VOXEL_POSITION, Vector3i(6, 6, 6));
+	const bool editable = run_frames_until(*terrain, [&vt, edited_box]() { return vt->is_area_editable(edited_box); });
+	ZN_TEST_ASSERT_MSG(editable, "Area to edit did not load in time");
 	ZN_TEST_ASSERT(vt->get_voxel_f(EDITED_VOXEL_POSITION) > 0.f);
 	add_sphere_at_edited_position(**vt);
 	ZN_TEST_ASSERT(vt->get_voxel_f(EDITED_VOXEL_POSITION) < 0.f);
@@ -697,6 +711,32 @@ void test_voxel_lod_terrain_refinement_only_around_edits() {
 	ZN_TEST_ASSERT(!terrain->get_mesh_block_info(Vector3i(-3, 0, 0), 0).visible);
 	ZN_TEST_ASSERT(!terrain->get_mesh_block_info(Vector3i(-3, 0, -3), 0).visible);
 
+	if (streaming_system == VoxelLodTerrain::STREAMING_SYSTEM_CLIPBOX) {
+		// Leaving and coming back unviews and views the refined blocks again
+		viewer.set_position(FAR_AWAY_POSITION);
+		const bool left = run_frames_until(*terrain, [&terrain, surface_bpos]() {
+			return !terrain->get_mesh_block_info(surface_bpos, 0).exists &&
+					!terrain->get_mesh_block_info(surface_bpos, 1).exists;
+		});
+		ZN_TEST_ASSERT_MSG(left, "Refined blocks were not unviewed after the viewer left");
+		if (stream.is_valid()) {
+			const bool saved = run_frames_until(*terrain, [&stream]() {
+				return stream_has_block(**stream, Vector3i(), 0, nullptr);
+			});
+			ZN_TEST_ASSERT_MSG(saved, "Edited block was not saved after the viewer left");
+		}
+
+		viewer.set_position(Vector3(0, SURFACE_HEIGHT, 0));
+		const bool back = run_frames_until(*terrain, [&terrain, surface_bpos]() {
+			const VoxelMeshBlockInfo info = terrain->get_mesh_block_info(surface_bpos, 0);
+			return info.has_mesh && info.visible;
+		});
+		ZN_TEST_ASSERT_MSG(back, "Refined blocks did not show again after the viewer came back");
+		run_frames_for(*terrain, 300);
+		ZN_TEST_ASSERT(!terrain->get_mesh_block_info(Vector3i(3, 0, 0), 0).exists);
+		ZN_TEST_ASSERT(!terrain->get_mesh_block_info(Vector3i(-4, 0, 0), 1).exists);
+	}
+
 	// Disabling refinement goes back to distance-based LOD, which shows LOD 0 everywhere around the viewer
 	terrain->set_refinement_lod(0);
 	const bool unrefined = run_frames_until(*terrain, [&terrain]() {
@@ -704,6 +744,51 @@ void test_voxel_lod_terrain_refinement_only_around_edits() {
 		return info.has_mesh && info.visible;
 	});
 	ZN_TEST_ASSERT_MSG(unrefined, "Disabling refinement did not bring back LOD 0 around the viewer");
+}
+
+} // namespace
+
+void test_voxel_lod_terrain_refinement_only_around_edits() {
+	if (!can_run_terrain_tests()) {
+		return;
+	}
+	test_voxel_lod_terrain_refinement_only_around_edits(
+			VoxelLodTerrain::STREAMING_SYSTEM_LEGACY_OCTREE, true, Ref<VoxelStreamMemory>()
+	);
+}
+
+void test_voxel_lod_terrain_clipbox_refinement_only_around_edits() {
+	if (!can_run_terrain_tests()) {
+		return;
+	}
+	test_voxel_lod_terrain_refinement_only_around_edits(
+			VoxelLodTerrain::STREAMING_SYSTEM_CLIPBOX, true, Ref<VoxelStreamMemory>()
+	);
+}
+
+void test_voxel_lod_terrain_clipbox_streaming_refinement_only_around_edits() {
+	if (!can_run_terrain_tests()) {
+		return;
+	}
+	Ref<VoxelStreamMemory> stream;
+	stream.instantiate();
+	test_voxel_lod_terrain_refinement_only_around_edits(VoxelLodTerrain::STREAMING_SYSTEM_CLIPBOX, false, stream);
+	ZN_TEST_ASSERT(stream_has_block(**stream, Vector3i(), 0, nullptr));
+
+	// A new terrain only knows about the edit once it loads it from the stream, and then refines it
+	ScopedNode<VoxelLodTerrain> terrain(
+			create_refined_voxel_lod_terrain(VoxelLodTerrain::STREAMING_SYSTEM_CLIPBOX, false, stream)
+	);
+	TestViewer viewer(Vector3(0, SURFACE_HEIGHT, 0), 128, false);
+	const Vector3i surface_bpos(0, 0, 0);
+	const bool refined = run_frames_until(*terrain, [&terrain, surface_bpos]() {
+		const VoxelMeshBlockInfo info = terrain->get_mesh_block_info(surface_bpos, 0);
+		return info.has_mesh && info.visible;
+	});
+	ZN_TEST_ASSERT_MSG(refined, "Edit loaded from the stream was not refined in time");
+	run_frames_for(*terrain, 300);
+	ZN_TEST_ASSERT(!terrain->get_mesh_block_info(Vector3i(3, 0, 0), 0).exists);
+	ZN_TEST_ASSERT(!terrain->get_mesh_block_info(Vector3i(0, 0, -3), 0).exists);
 }
 
 namespace {

@@ -799,7 +799,7 @@ void VoxelLodTerrain::set_refinement_lod(int p_lod_index) {
 	}
 	_update_data->wait_for_end_of_task();
 	_update_data->settings.refinement_lod = lod_index;
-	_update_data->state.octree_streaming.refinement_mask_dirty = true;
+	_update_data->state.refinement.mask_dirty = true;
 	_update_data->state.octree_streaming.force_update_octrees_next_update = true;
 #ifdef TOOLS_ENABLED
 	update_configuration_warnings();
@@ -904,6 +904,16 @@ void VoxelLodTerrain::reset_maps() {
 	_update_data->wait_for_end_of_task();
 
 	_data->reset_maps();
+
+	// Edited blocks are listed again once data is loaded back
+	{
+		VoxelLodTerrainUpdateData::RefinementState &rs = _update_data->state.refinement;
+		rs.mask_dirty = true;
+		rs.mask_built_after_full_load = false;
+		rs.edited_lod0_mesh_blocks.clear();
+		MutexLock mlock(rs.new_edited_lod0_data_blocks_mutex);
+		rs.new_edited_lod0_data_blocks.clear();
+	}
 
 	abort_async_edits();
 
@@ -1727,7 +1737,9 @@ void VoxelLodTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob
 	}
 
 	VoxelDataBlock block(ob.voxels, ob.lod_index);
-	block.set_edited(ob.type == VoxelEngine::BlockDataOutput::TYPE_LOADED);
+	// Blocks the stream doesn't have come back as loaded without voxels. They were never edited, and must not count as
+	// edited, otherwise refinement would refine them.
+	block.set_edited(ob.type == VoxelEngine::BlockDataOutput::TYPE_LOADED && ob.voxels != nullptr);
 	block.viewers = viewers;
 
 	if (block.has_voxels() && block.get_voxels_const().get_size() != Vector3iUtil::create(_data->get_block_size())) {
@@ -1750,6 +1762,13 @@ void VoxelLodTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob
 		// TODO In full load mode, this might be unnecessary, since it's not populated
 		MutexLock lock(lod.loading_blocks_mutex);
 		lod.loading_blocks.erase(ob.position);
+	}
+
+	if (ob.lod_index == 0 && block.is_edited() && _update_data->settings.is_refinement_enabled()) {
+		// Edits away from viewers are only known once they load, refine them from now on
+		VoxelLodTerrainUpdateData::RefinementState &rs = _update_data->state.refinement;
+		MutexLock mlock(rs.new_edited_lod0_data_blocks_mutex);
+		rs.new_edited_lod0_data_blocks.push_back(ob.position);
 	}
 
 	if (_data->is_streaming_enabled() &&
@@ -2839,12 +2858,15 @@ void VoxelLodTerrain::get_configuration_warnings(PackedStringArray &warnings) co
 	}
 
 	if (get_refinement_lod() > 0) {
-		if (get_streaming_system() != STREAMING_SYSTEM_LEGACY_OCTREE) {
-			warnings.append(ZN_TTR("`refinement_lod` is only supported with the legacy octree streaming system."));
+		if (!is_full_load_mode_enabled() && get_streaming_system() == STREAMING_SYSTEM_LEGACY_OCTREE) {
+			warnings.append(ZN_TTR("With the legacy octree streaming system, `refinement_lod` requires "
+								   "`full_load_mode_enabled`, so edited areas are known without being in view. "
+								   "The clipbox streaming system does not need it."));
 		}
-		if (!is_full_load_mode_enabled()) {
-			warnings.append(ZN_TTR("`refinement_lod` requires `full_load_mode_enabled`, so edited areas are known "
-								   "and editable without being in view."));
+		if (!is_full_load_mode_enabled() && stream.is_valid() && stream->get_save_generator_output()) {
+			warnings.append(ZN_TTR("The assigned {0} saves generator output, so every block it loads counts as edited "
+								   "and `refinement_lod` refines everywhere.")
+									.format(varray(VoxelStream::get_class_static())));
 		}
 		if (get_refinement_lod() >= get_lod_count()) {
 			warnings.append(ZN_TTR("`refinement_lod` should be lower than `lod_count`."));
