@@ -65,6 +65,9 @@ public:
 		bool has_mesh_resource;
 		// Tells if the meshing task was required to build a rendering mesh if possible.
 		bool visual_was_required;
+		// Copied from the task. Terrains number their mesh requests so a result that arrives after a newer one for
+		// the same block can be told apart and dropped.
+		uint32_t request_version = 0;
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 		// Can be null. Attached to meshing output so it is tracked more easily, because it is baked asynchronously
 		// starting from the mesh task, and it might complete earlier or later than the mesh.

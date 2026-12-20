@@ -1661,7 +1661,7 @@ void VoxelInstancer::update_multimesh_block_from_transforms(
 			block.multimesh_instance.create();
 			block.multimesh_instance.set_interpolated(false);
 			block.multimesh_instance.set_visible(
-					is_visible() &&
+					is_visible_in_tree() &&
 					!(item.get_hide_beyond_max_lod() && block.current_mesh_lod == settings.mesh_lod_count)
 			);
 		}
@@ -2115,15 +2115,18 @@ VoxelInstancer::MMRemovalAction VoxelInstancer::get_mm_removal_action(
 					ZN_PRINT_ERROR_ONCE(format(
 							"Removal behavior of item {} is set to instantiate a scene, but the scene is null.", item_id
 					));
-					return MMRemovalAction();
 #endif
+					return MMRemovalAction();
 				}
 			}
 			MMRemovalAction action;
 			action.context = { instancer, mm_item };
 			action.callback = [](MMRemovalAction::Context ctx, const Transform3D &trans) {
 				Ref<PackedScene> scene = ctx.item->get_removal_scene();
+				// The item can be changed after the action was created
+				ZN_ASSERT_RETURN(scene.is_valid());
 				Node *root = scene->instantiate();
+				ZN_ASSERT_RETURN(root != nullptr);
 				Node3D *root_3d = Object::cast_to<Node3D>(root);
 				if (root_3d != nullptr) {
 					root_3d->set_transform(trans);
@@ -2141,6 +2144,7 @@ VoxelInstancer::MMRemovalAction VoxelInstancer::get_mm_removal_action(
 								   item_id)
 					);
 #endif
+					memdelete(root);
 				}
 			};
 			return action;
@@ -2558,8 +2562,18 @@ void VoxelInstancer::remove_floating_instances(const Box3i p_voxel_box) {
 		// Because even if none of them were removed or added, the ground on which they can spawn has
 		// changed, and at the moment we don't want unexpected instances to generate when loading back
 		// this area.
-		data_blocks_box.for_each_cell([&lod](Vector3i data_block_pos) { //
-			lod.modified_blocks.insert(data_block_pos);
+		// Only blocks that are loaded can be frozen: saving a block that isn't loaded (common at coarse LODs) would
+		// write empty instance data over what was saved before.
+		const int render_to_data_factor = get_render_to_data_factor();
+		data_blocks_box.for_each_cell([this, &lod, render_to_data_factor](Vector3i data_block_pos) {
+			const Vector3i render_block_pos = math::floordiv(data_block_pos, render_to_data_factor);
+			for (const int layer_id : lod.layers) {
+				const Layer &layer = get_layer(layer_id);
+				if (layer.blocks.find(render_block_pos) != layer.blocks.end()) {
+					lod.modified_blocks.insert(data_block_pos);
+					return;
+				}
+			}
 		});
 	}
 }
@@ -2693,9 +2707,6 @@ void VoxelInstancer::remove_floating_scene_instances(
 	const unsigned int initial_instance_count = block.scene_instances.size();
 	unsigned int instance_count = initial_instance_count;
 
-	const Transform3D block_global_transform =
-			Transform3D(parent_transform.basis, parent_transform.xform(block.grid_position << block_size_po2));
-
 	// Let's check all instances one by one
 	// Note: the fact we have to query VisualServer in and out is pretty bad though.
 	// - We probably have to sync with its thread in MT mode
@@ -2703,8 +2714,10 @@ void VoxelInstancer::remove_floating_scene_instances(
 	for (unsigned int instance_index = 0; instance_index < instance_count; ++instance_index) {
 		SceneInstance instance = block.scene_instances[instance_index];
 		ERR_CONTINUE(instance.root == nullptr);
+		// Scene instances are children of the instancer, so their transform is already in terrain space. Adding the
+		// block origin again would test the wrong voxel.
 		const Transform3D scene_transform = instance.root->get_transform();
-		const Vector3i voxel_pos(math::floor_to_int(scene_transform.origin + block_global_transform.origin));
+		const Vector3i voxel_pos(math::floor_to_int(scene_transform.origin));
 
 		if (!p_voxel_box.contains(voxel_pos)) {
 			continue;
@@ -3147,6 +3160,7 @@ Node3D *VoxelInstancer::convert_to_nodes(const uint32_t flags) const {
 				if ((flags & NODE_CONVERSION_DUPLICATE_MULTIMESHES) != 0) {
 					Ref<MultiMesh> multimesh_copy = src_multimesh->duplicate();
 					multimesh_copy->set_mesh(mesh);
+					multimesh = multimesh_copy;
 				} else {
 					multimesh = src_multimesh;
 				}

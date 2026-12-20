@@ -693,8 +693,12 @@ void VoxelLodTerrain::stop_updater() {
 
 		for (auto it = lod.mesh_map_state.map.begin(); it != lod.mesh_map_state.map.end(); ++it) {
 			VoxelLodTerrainUpdateData::MeshBlockState &mesh_block = it->second;
-			if (mesh_block.state == VoxelLodTerrainUpdateData::MESH_UPDATE_SENT) {
-				mesh_block.state = VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT;
+			// Results of the cancelled tasks will be dropped, and the pending list is cleared, so these blocks are
+			// neither being meshed nor scheduled anymore. "Not sent" would mean they are in the list, and nothing
+			// would ever schedule them again. Mark them as needing an update instead.
+			if (mesh_block.state == VoxelLodTerrainUpdateData::MESH_UPDATE_SENT ||
+				mesh_block.state == VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT) {
+				mesh_block.state = VoxelLodTerrainUpdateData::MESH_NEED_UPDATE;
 			}
 			// We cleared the list so we may clear this index
 			mesh_block.update_list_index = -1;
@@ -1141,7 +1145,7 @@ void VoxelLodTerrain::_notification(int p_what) {
 		} break;
 
 		case NOTIFICATION_VISIBILITY_CHANGED: {
-			const bool visible = is_visible();
+			const bool visible = is_visible_in_tree();
 
 			for_each_mesh_block([visible](VoxelMeshBlockVLT &block) { //
 				block.set_parent_visible(visible);
@@ -1801,12 +1805,6 @@ void VoxelLodTerrain::apply_mesh_update(VoxelEngine::BlockMeshOutput &ob) {
 	// Building collision shapes in threads efficiently is not supported.
 	ZN_PROFILE_SCOPE();
 
-	// TODO This spams in the editor upon opening a project, when more than one scene was open with a terrain.
-	// I suspect this is because one scene opens, then another opens and takes precedence. This causes the first scene
-	// to be removed from the scene tree, yet it already has started loading so all mesh update results come up too
-	// late...
-	ERR_FAIL_COND(!is_inside_tree());
-
 	CRASH_COND(_update_data == nullptr);
 	VoxelLodTerrainUpdateData &update_data = *_update_data;
 
@@ -1837,15 +1835,35 @@ void VoxelLodTerrain::apply_mesh_update(VoxelEngine::BlockMeshOutput &ob) {
 			++_stats.dropped_block_meshs;
 			return;
 		}
-		if (ob.type == VoxelEngine::BlockMeshOutput::TYPE_DROPPED) {
-			// That block is loaded, but its meshing request was dropped.
-			// TODO Not sure what to do in this case, the code sending update queries has to be tweaked
-			ZN_PRINT_VERBOSE("Received a block mesh drop while we were still expecting it");
+		VoxelLodTerrainUpdateData::MeshBlockState &mesh_block_state = mesh_block_state_it->second;
+
+		// Signed difference so the comparison survives the counter wrapping around
+		if (ob.type == VoxelEngine::BlockMeshOutput::TYPE_MESHED &&
+			int32_t(ob.request_version - mesh_block_state.applied_mesh_request_version) < 0) {
+			// A newer mesh was already applied to this block, this result is outdated. Applying it would revert an
+			// edit until the next remesh.
 			++_stats.dropped_block_meshs;
 			return;
 		}
 
-		VoxelLodTerrainUpdateData::MeshBlockState &mesh_block_state = mesh_block_state_it->second;
+		// Results can't be applied outside the tree. This happens in the editor upon opening a project, when more
+		// than one scene was open with a terrain: one scene opens, then another takes precedence and the first is
+		// removed from the tree while mesh results are still coming.
+		const bool can_apply = is_inside_tree();
+
+		if (ob.type == VoxelEngine::BlockMeshOutput::TYPE_DROPPED || !can_apply) {
+			// That block is loaded, but its meshing request was dropped or its result can't be used. Don't leave it in
+			// the "update sent" state, nothing would ever mesh it again. Have the update task schedule it again.
+			ZN_PRINT_VERBOSE("Received a block mesh drop while we were still expecting it");
+			++_stats.dropped_block_meshs;
+			VoxelLodTerrainUpdateData::MeshState expected = VoxelLodTerrainUpdateData::MESH_UPDATE_SENT;
+			if (mesh_block_state.state.compare_exchange_strong(expected, VoxelLodTerrainUpdateData::MESH_NEED_UPDATE)) {
+				MutexLock mlock(update_data.state.mesh_blocks_to_reschedule_mutex);
+				update_data.state.mesh_blocks_to_reschedule.push_back(VoxelLodTerrainUpdateData::BlockLocation{
+						ob.position, ob.lod });
+			}
+			return;
+		}
 
 		transition_mask = mesh_block_state.transition_mask;
 
@@ -1854,6 +1872,7 @@ void VoxelLodTerrain::apply_mesh_update(VoxelEngine::BlockMeshOutput &ob) {
 		VoxelLodTerrainUpdateData::MeshState expected = VoxelLodTerrainUpdateData::MESH_UPDATE_SENT;
 		// TODO We need to separate visuals from collider
 		mesh_block_state.state.compare_exchange_strong(expected, VoxelLodTerrainUpdateData::MESH_UP_TO_DATE);
+		mesh_block_state.applied_mesh_request_version = ob.request_version;
 		visual_active = mesh_block_state.visual_active;
 		collision_active = mesh_block_state.collision_active;
 
@@ -1968,7 +1987,7 @@ void VoxelLodTerrain::apply_mesh_update(VoxelEngine::BlockMeshOutput &ob) {
 
 			// print_line(String("Adding block {0} at lod {1}").format(varray(eo.block_position.to_vec3(), eo.lod)));
 			// set_mesh_block_active(*block, false);
-			block->set_parent_visible(is_visible());
+			block->set_parent_visible(is_visible_in_tree());
 
 			if (_shader_material_pool.get_template().is_valid() && block->get_shader_material().is_null()) {
 				ZN_PROFILE_SCOPE_NAMED("Add ShaderMaterial");

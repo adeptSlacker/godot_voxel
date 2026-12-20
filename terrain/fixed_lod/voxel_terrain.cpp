@@ -936,7 +936,7 @@ void VoxelTerrain::_notification(int p_what) {
 			break;
 
 		case NOTIFICATION_VISIBILITY_CHANGED:
-			_mesh_map.for_each_block(SetParentVisibilityAction(is_visible()));
+			_mesh_map.for_each_block(SetParentVisibilityAction(is_visible_in_tree()));
 #ifdef TOOLS_ENABLED
 			if (debug_is_draw_enabled()) {
 				_debug_renderer.set_world(is_visible_in_tree() ? *get_world_3d() : nullptr);
@@ -1518,6 +1518,13 @@ void VoxelTerrain::process_viewers() {
 	// It's possible the user didn't set a stream yet, or it is turned off
 	if (can_load_blocks) {
 		send_data_load_requests();
+	}
+
+	// Saving doesn't depend on automatic loading: setups that load blocks manually still save with `save_block()`
+	// or when blocks unload.
+	const bool can_save_blocks = get_stream().is_valid() && get_stream()->is_runnable() &&
+			(_multiplayer_synchronizer == nullptr || _multiplayer_synchronizer->is_server());
+	if (can_save_blocks && _blocks_to_save.size() > 0) {
 		BufferedTaskScheduler &task_scheduler = BufferedTaskScheduler::get_for_current_thread();
 		consume_block_data_save_requests(task_scheduler, nullptr, false);
 		task_scheduler.flush();
@@ -1916,6 +1923,7 @@ void VoxelTerrain::process_meshing() {
 		task->volume_id = _volume_id;
 		task->mesh_block_position = mesh_block_pos;
 		task->lod_index = 0;
+		task->request_version = ++_mesh_request_version_counter;
 		task->meshing_dependency = _meshing_dependency;
 		task->require_visual = mesh_block->mesh_viewers.get() > 0;
 		task->collision_hint = _generate_collisions && mesh_block->collision_viewers.get() > 0;
@@ -1991,6 +1999,14 @@ void VoxelTerrain::apply_mesh_update(VoxelEngine::BlockMeshOutput &ob) {
 		return;
 	}
 
+	// Signed difference so the comparison survives the counter wrapping around
+	if (int32_t(ob.request_version - block->applied_mesh_request_version) < 0) {
+		// A newer mesh was already applied to this block. Applying this one would revert an edit until the next remesh.
+		++_stats.dropped_block_meshs;
+		return;
+	}
+	block->applied_mesh_request_version = ob.request_version;
+
 	MeshBlockMeshes meshes;
 	if (ob.visual_was_required) {
 		meshes = build_mesh_block_meshes(ob, **_mesher);
@@ -2044,7 +2060,7 @@ void VoxelTerrain::apply_mesh_update(VoxelEngine::BlockMeshOutput &ob) {
 
 	block->set_visible(block->mesh_viewers.get() > 0);
 	block->set_collision_enabled(gen_collisions);
-	block->set_parent_visible(is_visible());
+	block->set_parent_visible(is_visible_in_tree());
 	block->set_parent_transform(get_global_transform());
 	// TODO We don't set MESH_UP_TO_DATE anywhere, but it seems to work?
 	// Can't set the state because there could be more than one update in progress. Perhaps it needs refactoring.

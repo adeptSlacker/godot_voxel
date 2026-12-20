@@ -1397,7 +1397,13 @@ void process_viewer_mesh_blocks_sliding_box(
 		// This operates on a DISTINCT set of blocks than the one above.
 		// Also, this won't do anything on new viewers that have no previous state, because the previous box will be
 		// empty.
-		if (!Vector3iUtil::is_empty_size(prev_mesh_box.size)) {
+		if (!Vector3iUtil::is_empty_size(prev_mesh_box.size) &&
+			(paired_viewer.state.requires_collisions != paired_viewer.prev_state.requires_collisions ||
+			 paired_viewer.state.requires_visuals != paired_viewer.prev_state.requires_visuals)) {
+			// Viewing and unviewing can insert into and erase from the map, while the main thread reads it under a
+			// read lock
+			RWLockWrite wlock(lod.mesh_map_state.map_lock);
+
 			if (paired_viewer.state.requires_collisions != paired_viewer.prev_state.requires_collisions) {
 				const Box3i box = new_mesh_box.clipped(prev_mesh_box);
 				if (paired_viewer.state.requires_collisions) {

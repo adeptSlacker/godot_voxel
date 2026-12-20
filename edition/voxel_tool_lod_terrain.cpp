@@ -177,6 +177,14 @@ public:
 		_tracker = make_shared_instance<AsyncDependencyTracker>(1);
 	}
 
+	~VoxelToolAsyncEdit() {
+		if (!_ran) {
+			// Destroyed without running, which happens when the preloading it depends on is aborted. Abort the
+			// tracker so the terrain stops waiting for this edit, and doesn't block every later async edit.
+			_tracker->abort();
+		}
+	}
+
 	const char *get_debug_name() const override {
 		return "VoxelToolAsyncEdit";
 	}
@@ -188,6 +196,7 @@ public:
 		// TODO Need to apply modifiers
 		_data->get_blocks_grid(_op.blocks, _op.box, 0);
 		_op();
+		_ran = true;
 		_tracker->post_complete();
 	}
 
@@ -197,6 +206,7 @@ public:
 
 private:
 	Op_T _op;
+	bool _ran = false;
 	// We reference this just to keep map pointers alive
 	std::shared_ptr<VoxelData> _data;
 	std::shared_ptr<AsyncDependencyTracker> _tracker;

@@ -74,7 +74,14 @@ void request_block_generate(
 	CRASH_COND(stream_dependency == nullptr);
 
 	// We should not have done this request in the first place if both stream and generator are null
-	ERR_FAIL_COND(stream_dependency->generator.is_null());
+	if (stream_dependency->generator.is_null()) {
+		ZN_PRINT_ERROR("Requested block generation with no generator");
+		if (tracker != nullptr) {
+			// Whatever waits on this tracker would otherwise wait forever
+			tracker->abort();
+		}
+		return;
+	}
 
 	VoxelGenerator::BlockTaskParams params;
 	params.volume_id = volume_id;
@@ -135,7 +142,12 @@ void request_block_load(
 			}
 		}
 		if (voxels != nullptr) {
-			lod.quick_reloading_blocks.push_back(VoxelLodTerrainUpdateData::QuickReloadingBlock{ voxels, block_pos });
+			// The save task may still be serializing that buffer. Hand the block a copy, so edits made after it
+			// reloads don't race with the I/O thread or alter what gets saved.
+			std::shared_ptr<VoxelBuffer> voxels_copy = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_POOL);
+			voxels->copy_to(*voxels_copy, true);
+			lod.quick_reloading_blocks.push_back(VoxelLodTerrainUpdateData::QuickReloadingBlock{ voxels_copy,
+																								 block_pos });
 			return;
 		}
 	}
@@ -339,6 +351,7 @@ void send_mesh_requests(
 			task->mesh_block_position = mesh_to_update.position;
 			task->lod_index = lod_index;
 			task->lod_hint = true;
+			task->request_version = ++state.mesh_request_version_counter;
 			task->meshing_dependency = meshing_dependency;
 			task->data = data_ptr;
 			task->require_visual = mesh_to_update.require_visual;
@@ -602,6 +615,32 @@ void process_changed_generated_areas(
 	}
 
 	state.changed_generated_areas.clear();
+}
+
+void process_mesh_blocks_to_reschedule(VoxelLodTerrainUpdateData::State &state, const unsigned int lod_count) {
+	MutexLock lock(state.mesh_blocks_to_reschedule_mutex);
+
+	for (const VoxelLodTerrainUpdateData::BlockLocation &loc : state.mesh_blocks_to_reschedule) {
+		if (loc.lod >= lod_count) {
+			continue;
+		}
+		VoxelLodTerrainUpdateData::Lod &lod = state.lods[loc.lod];
+		RWLockRead rlock(lod.mesh_map_state.map_lock);
+		auto block_it = lod.mesh_map_state.map.find(loc.position);
+		if (block_it == lod.mesh_map_state.map.end()) {
+			continue;
+		}
+		VoxelLodTerrainUpdateData::MeshBlockState &mesh_block = block_it->second;
+		if (mesh_block.state != VoxelLodTerrainUpdateData::MESH_NEED_UPDATE) {
+			// Already rescheduled by something else
+			continue;
+		}
+		VoxelLodTerrainUpdateTask::schedule_mesh_update(
+				mesh_block, loc.position, lod.mesh_blocks_pending_update, mesh_block.mesh_viewers.get() > 0
+		);
+	}
+
+	state.mesh_blocks_to_reschedule.clear();
 }
 
 // Rebuilds the set of nodes allowed to split below the refinement LOD, from edited LOD 0 blocks.
@@ -1028,6 +1067,7 @@ void VoxelLodTerrainUpdateTask::run(ThreadedTaskContext &ctx) {
 
 	// Other mesh updates
 	process_changed_generated_areas(state, settings, lod_count);
+	process_mesh_blocks_to_reschedule(state, lod_count);
 
 	if (update_refinement_mask(state.refinement, settings, data)) {
 		state.octree_streaming.force_update_octrees_next_update = true;

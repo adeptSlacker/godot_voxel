@@ -57,7 +57,8 @@ void VoxelTerrainMultiplayerSynchronizer::send_block(
 	ZN_ASSERT_RETURN(result.success);
 
 	PackedByteArray message_data;
-	message_data.resize(4 * sizeof(int16_t) + result.data.size());
+	// 16-bit block position, 32-bit data size (a compressed block can exceed 64 KiB)
+	message_data.resize(3 * sizeof(int16_t) + sizeof(uint32_t) + result.data.size());
 
 	ByteSpanWithPosition mw_span(Span<uint8_t>(message_data.ptrw(), message_data.size()), 0);
 	MemoryWriterExistingBuffer mw(mw_span, ENDIANNESS_LITTLE_ENDIAN);
@@ -65,8 +66,7 @@ void VoxelTerrainMultiplayerSynchronizer::send_block(
 	mw.store_16(bpos.x);
 	mw.store_16(bpos.y);
 	mw.store_16(bpos.z);
-	ZN_ASSERT_RETURN(result.data.size() <= 65535);
-	mw.store_16(result.data.size());
+	mw.store_32(result.data.size());
 	mw.store_buffer(to_span(result.data));
 
 	// print_line(String("Server: send block {0}").format(varray(bpos)));
@@ -203,7 +203,7 @@ void VoxelTerrainMultiplayerSynchronizer::_b_receive_blocks(PackedByteArray mess
 		bpos.x = int16_t(mr.get_16());
 		bpos.y = int16_t(mr.get_16());
 		bpos.z = int16_t(mr.get_16());
-		const unsigned int voxel_data_size = mr.get_16();
+		const unsigned int voxel_data_size = mr.get_32();
 		// print_line(String("Client: receive block {0} data {1}").format(varray(bpos, voxel_data_size)));
 
 		// Sizes come from the message, so don't trust them
