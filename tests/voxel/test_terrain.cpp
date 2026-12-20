@@ -711,7 +711,7 @@ void test_voxel_lod_terrain_refinement_only_around_edits(
 	ZN_TEST_ASSERT(!terrain->get_mesh_block_info(Vector3i(-3, 0, 0), 0).visible);
 	ZN_TEST_ASSERT(!terrain->get_mesh_block_info(Vector3i(-3, 0, -3), 0).visible);
 
-	if (streaming_system == VoxelLodTerrain::STREAMING_SYSTEM_CLIPBOX) {
+	if (streaming_system == VoxelLodTerrain::STREAMING_SYSTEM_CLIPBOX || stream.is_valid()) {
 		// Leaving and coming back unviews and views the refined blocks again
 		viewer.set_position(FAR_AWAY_POSITION);
 		const bool left = run_frames_until(*terrain, [&terrain, surface_bpos]() {
@@ -766,19 +766,16 @@ void test_voxel_lod_terrain_clipbox_refinement_only_around_edits() {
 	);
 }
 
-void test_voxel_lod_terrain_clipbox_streaming_refinement_only_around_edits() {
-	if (!can_run_terrain_tests()) {
-		return;
-	}
+namespace {
+
+void test_voxel_lod_terrain_streaming_refinement_only_around_edits(VoxelLodTerrain::StreamingSystem streaming_system) {
 	Ref<VoxelStreamMemory> stream;
 	stream.instantiate();
-	test_voxel_lod_terrain_refinement_only_around_edits(VoxelLodTerrain::STREAMING_SYSTEM_CLIPBOX, false, stream);
+	test_voxel_lod_terrain_refinement_only_around_edits(streaming_system, false, stream);
 	ZN_TEST_ASSERT(stream_has_block(**stream, Vector3i(), 0, nullptr));
 
 	// A new terrain only knows about the edit once it loads it from the stream, and then refines it
-	ScopedNode<VoxelLodTerrain> terrain(
-			create_refined_voxel_lod_terrain(VoxelLodTerrain::STREAMING_SYSTEM_CLIPBOX, false, stream)
-	);
+	ScopedNode<VoxelLodTerrain> terrain(create_refined_voxel_lod_terrain(streaming_system, false, stream));
 	TestViewer viewer(Vector3(0, SURFACE_HEIGHT, 0), 128, false);
 	const Vector3i surface_bpos(0, 0, 0);
 	const bool refined = run_frames_until(*terrain, [&terrain, surface_bpos]() {
@@ -789,6 +786,29 @@ void test_voxel_lod_terrain_clipbox_streaming_refinement_only_around_edits() {
 	run_frames_for(*terrain, 300);
 	ZN_TEST_ASSERT(!terrain->get_mesh_block_info(Vector3i(3, 0, 0), 0).exists);
 	ZN_TEST_ASSERT(!terrain->get_mesh_block_info(Vector3i(0, 0, -3), 0).exists);
+
+	// Unedited voxel data near the viewer is still loaded, so it can be edited
+	Ref<VoxelTool> vt = terrain->get_voxel_tool();
+	const Box3i unedited_box = Box3i::from_center_extents(Vector3i(-24, 8, 8), Vector3i(4, 4, 4));
+	const bool editable =
+			run_frames_until(*terrain, [&vt, unedited_box]() { return vt->is_area_editable(unedited_box); });
+	ZN_TEST_ASSERT_MSG(editable, "Unedited voxel data near the viewer did not load");
+}
+
+} // namespace
+
+void test_voxel_lod_terrain_clipbox_streaming_refinement_only_around_edits() {
+	if (!can_run_terrain_tests()) {
+		return;
+	}
+	test_voxel_lod_terrain_streaming_refinement_only_around_edits(VoxelLodTerrain::STREAMING_SYSTEM_CLIPBOX);
+}
+
+void test_voxel_lod_terrain_octree_streaming_refinement_only_around_edits() {
+	if (!can_run_terrain_tests()) {
+		return;
+	}
+	test_voxel_lod_terrain_streaming_refinement_only_around_edits(VoxelLodTerrain::STREAMING_SYSTEM_LEGACY_OCTREE);
 }
 
 namespace {

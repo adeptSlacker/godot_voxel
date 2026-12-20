@@ -2877,11 +2877,6 @@ void VoxelLodTerrain::get_configuration_warnings(PackedStringArray &warnings) co
 	}
 
 	if (get_refinement_lod() > 0) {
-		if (!is_full_load_mode_enabled() && get_streaming_system() == STREAMING_SYSTEM_LEGACY_OCTREE) {
-			warnings.append(ZN_TTR("With the legacy octree streaming system, `refinement_lod` requires "
-								   "`full_load_mode_enabled`, so edited areas are known without being in view. "
-								   "The clipbox streaming system does not need it."));
-		}
 		if (!is_full_load_mode_enabled() && stream.is_valid() && stream->get_save_generator_output()) {
 			warnings.append(ZN_TTR("The assigned {0} saves generator output, so every block it loads counts as edited "
 								   "and `refinement_lod` refines everywhere.")

@@ -284,6 +284,14 @@ struct VoxelLodTerrainUpdateData {
 		bool had_blocked_octree_nodes_previous_update = false;
 
 		bool force_update_octrees_next_update = false;
+
+		// With refinement, voxel data below the refinement LOD still loads where octree nodes would split without
+		// refinement. That area is listed again when the viewer moves to another block, when settings change, or
+		// while blocks it needs are still missing.
+		Vector3i refinement_data_viewer_block_pos;
+		float refinement_data_lod_distance = 0.f;
+		uint8_t refinement_data_lod = 0;
+		bool refinement_data_complete = false;
 	};
 
 	// Paired viewers are VoxelViewers which intersect with the boundaries of the volume

@@ -339,6 +339,113 @@ bool add_loading_block(VoxelLodTerrainUpdateData::Lod &lod, Vector3i position) {
 	return false;
 }
 
+// With refinement, nodes of the refinement LOD and finer only split where edits are known, so the octree no longer
+// loads their voxel data near the viewer. Like the clipbox streaming system, data still loads where those nodes would
+// split without refinement: edits can be made near the viewer, they propagate to parent LODs, and edited blocks saved
+// in the stream are found once they load, which adds them to the refinement mask. LODs load from coarse to fine, so
+// parent blocks are present when edits propagate to them.
+void process_refinement_data_loading(
+		VoxelLodTerrainUpdateData::State &state,
+		const VoxelLodTerrainUpdateData::Settings &settings,
+		const VoxelData &data,
+		const Vector3 viewer_pos,
+		StdVector<VoxelLodTerrainUpdateData::BlockToLoad> &data_blocks_to_load
+) {
+	VoxelLodTerrainUpdateData::OctreeStreamingState &os = state.octree_streaming;
+
+	const unsigned int lod_count = data.get_lod_count();
+	// Nodes of the refinement LOD don't split by distance, so data of LODs below it doesn't load by itself
+	const unsigned int lods_to_load = math::min(static_cast<unsigned int>(settings.refinement_lod), lod_count - 1);
+
+	const unsigned int mesh_block_size_po2 = settings.mesh_block_size_po2;
+	const unsigned int data_block_size_po2 = data.get_block_size_po2();
+	ZN_ASSERT_RETURN(mesh_block_size_po2 >= data_block_size_po2);
+
+	const Vector3i viewer_block_pos = math::floor_to_int(viewer_pos) >> mesh_block_size_po2;
+	if (os.refinement_data_complete && os.refinement_data_viewer_block_pos == viewer_block_pos &&
+		os.refinement_data_lod_distance == settings.lod_distance && os.refinement_data_lod == lods_to_load) {
+		return;
+	}
+
+	ZN_PROFILE_SCOPE();
+
+	os.refinement_data_viewer_block_pos = viewer_block_pos;
+	os.refinement_data_lod_distance = settings.lod_distance;
+	os.refinement_data_lod = lods_to_load;
+	os.refinement_data_complete = true;
+
+	const int mesh_to_data_factor = 1 << (mesh_block_size_po2 - data_block_size_po2);
+	const float octree_leaf_node_size = 1 << mesh_block_size_po2;
+	const float lod_distance_octree_space = settings.lod_distance / octree_leaf_node_size;
+	const Vector3 viewer_pos_octree_space = viewer_pos / octree_leaf_node_size;
+	// Same box as the one data unloads outside of, so blocks loaded here unload when the viewer goes away
+	const int data_block_region_extent = VoxelEngine::get_octree_lod_block_region_extent(
+			settings.get_octree_split_distance(), data.get_block_size()
+	);
+
+	static thread_local StdVector<Vector3i> tls_missing;
+
+	for (int lod_index = static_cast<int>(lods_to_load) - 1; lod_index >= 0; --lod_index) {
+		const unsigned int parent_lod_index = lod_index + 1;
+		const float parent_node_size = 1 << parent_lod_index;
+
+		// Parent nodes split when their center is closer than `lod_distance * parent_node_size`
+		const Vector3 viewer_pos_parent_space = viewer_pos_octree_space / parent_node_size;
+		const Vector3i min_node_pos = math::floor_to_int(
+				viewer_pos_parent_space -
+				Vector3(lod_distance_octree_space + 0.5f,
+						lod_distance_octree_space + 0.5f,
+						lod_distance_octree_space + 0.5f)
+		);
+		const Vector3i max_node_pos = math::floor_to_int(
+				viewer_pos_parent_space +
+				Vector3(lod_distance_octree_space, lod_distance_octree_space, lod_distance_octree_space)
+		);
+		const Box3i nodes_box = Box3i::from_min_max(min_node_pos, max_node_pos + Vector3i(1, 1, 1));
+
+		const Vector3i viewer_data_block_pos =
+				math::floor_to_int(viewer_pos) >> static_cast<int>(data_block_size_po2 + lod_index);
+		const Box3i unload_box =
+				Box3i::from_center_extents(viewer_data_block_pos, Vector3iUtil::create(data_block_region_extent));
+
+		tls_missing.clear();
+
+		nodes_box.for_each_cell([&](Vector3i node_pos) {
+			if (!LodOctree::is_below_split_distance(
+						node_pos, parent_lod_index, viewer_pos_octree_space, lod_distance_octree_space
+				)) {
+				return;
+			}
+			// Same blocks as the octree checks before splitting the node, with neighbors needed for meshing
+			const Box3i data_blocks_box =
+					Box3i(node_pos * (2 * mesh_to_data_factor), Vector3iUtil::create(2 * mesh_to_data_factor))
+							.padded(1)
+							.clipped(unload_box);
+			data.get_missing_blocks(data_blocks_box, lod_index, tls_missing);
+		});
+
+		if (tls_missing.size() == 0) {
+			continue;
+		}
+
+		VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
+		{
+			MutexLock mlock(lod.loading_blocks_mutex);
+			for (const Vector3i &missing_bpos : tls_missing) {
+				if (add_loading_block(lod, missing_bpos)) {
+					data_blocks_to_load.push_back(VoxelLodTerrainUpdateData::BlockToLoad{
+							VoxelLodTerrainUpdateData::BlockLocation{ missing_bpos, static_cast<uint8_t>(lod_index) },
+							TaskCancellationToken() });
+				}
+			}
+		}
+
+		// Finer LODs load once this one is complete
+		os.refinement_data_complete = false;
+		break;
+	}
+}
+
 bool check_block_mesh_updated(
 		VoxelLodTerrainUpdateData::State &state,
 		const VoxelData &data,
@@ -775,6 +882,12 @@ void process_octree_streaming(
 	process_octrees_sliding_box(state, viewer_pos, viewer_pos_valid, settings, data);
 
 	state.stats.blocked_lods = 0;
+
+	if (stream_enabled && viewer_pos_valid && data.is_streaming_enabled() && settings.is_refinement_enabled()) {
+		process_refinement_data_loading(state, settings, data, viewer_pos, data_blocks_to_load);
+	} else {
+		state.octree_streaming.refinement_data_complete = false;
+	}
 
 	// Find which blocks we need to load and see, within each octree
 	if (stream_enabled) {
