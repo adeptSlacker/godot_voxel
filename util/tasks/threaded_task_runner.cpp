@@ -1,6 +1,7 @@
 #include "threaded_task_runner.h"
 #include "../dstack.h"
 #include "../godot/classes/time.h"
+#include "../math/funcs.h"
 #include "../profiling.h"
 #include "../string/format.h"
 #include <algorithm>
@@ -174,6 +175,7 @@ void ThreadedTaskRunner::thread_func(ThreadData &data) {
 	StdVector<TaskItem> postponed_tasks;
 	StdVector<IThreadedTask *> cancelled_tasks;
 	StdVector<TaskItem> newly_staged_tasks;
+	StdVector<TaskItem> tasks_to_sort;
 
 	while (!data.stop) {
 		bool is_running_serial_task = false;
@@ -199,33 +201,33 @@ void ThreadedTaskRunner::thread_func(ThreadData &data) {
 				}
 			}
 
+			// Move tasks from the staging queue.
+			// Lock with minimal risk of blocking the main thread, it should be very short.
+			// Their priorities are computed and sorted before locking the main queue: nothing else can see these tasks
+			// yet, so other workers don't have to wait for that.
+			if (_staged_tasks_mutex.try_lock()) {
+				newly_staged_tasks.swap(_staged_tasks);
+				_staged_tasks_mutex.unlock();
+			}
+			if (newly_staged_tasks.size() > 0) {
+				ZN_PROFILE_SCOPE_NAMED("Prioritize staged tasks");
+				for (TaskItem &item : newly_staged_tasks) {
+					item.cached_priority = item.task->get_priority();
+				}
+				std::sort(newly_staged_tasks.begin(), newly_staged_tasks.end(), TaskComparator());
+			}
+
 			{
 				// TODO When tasks are very short and there are a lot of tasks, one thread can monopolize this mutex.
 				//
 				MutexLock lock(_tasks_mutex);
-
-				// Move tasks from the staging queue.
-				// Lock with minimal risk of blocking the main thread, it should be very short.
-				if (_staged_tasks_mutex.try_lock()) {
-					newly_staged_tasks.swap(_staged_tasks);
-					_staged_tasks_mutex.unlock();
-				}
 
 				if (newly_staged_tasks.size() > 0) {
 					ZN_PROFILE_SCOPE_NAMED("Insert staged tasks");
 					// Insert new tasks at their sorted position, instead of appending them at the end where they would
 					// be picked first regardless of their priority until the next periodic sort.
 					// `_tasks` stays sorted by cached priority between sorts, since picking removes in order.
-					for (TaskItem &item : newly_staged_tasks) {
-						item.cached_priority = item.task->get_priority();
-					}
-					SortArray<TaskItem, TaskComparator> sorter;
-					sorter.sort(newly_staged_tasks.data(), newly_staged_tasks.size());
-
-					const size_t old_size = _tasks.size();
-					append_array(_tasks, newly_staged_tasks);
-					newly_staged_tasks.clear();
-					std::inplace_merge(_tasks.begin(), _tasks.begin() + old_size, _tasks.end(), TaskComparator());
+					merge_sorted_tasks(newly_staged_tasks);
 				}
 
 				// Pick best tasks from the prioritized queue
@@ -236,30 +238,27 @@ void ThreadedTaskRunner::thread_func(ThreadData &data) {
 					// priority location can change. Some tasks can even become irrelevant before they are run,so we
 					// may remove them from the list so they don't slow down the process.
 					const uint64_t now = Time::get_singleton()->get_ticks_msec();
-					if (now - _last_priority_update_time_ms > _priority_update_period_ms) {
+					if (now - _last_priority_update_time_ms > _priority_update_period_ms && !_is_sorting_outside_lock) {
 						ZN_PROFILE_SCOPE_NAMED("Sorting");
+						_last_priority_update_time_ms = now;
 
-						{
-							ZN_PROFILE_SCOPE_NAMED("Update priorities");
-							for (unsigned int i = 0; i < _tasks.size();) {
-								TaskItem &item = _tasks[i];
-								item.cached_priority = item.task->get_priority();
+						// Tasks at the end have the highest priority. Leave enough of them so other threads can keep
+						// picking while this one updates priorities.
+						const size_t kept_count = math::max(_thread_count * 8u, 32u);
 
-								if (item.task->is_cancelled()) {
-									cancelled_tasks.push_back(item.task);
-									_tasks[i] = _tasks.back();
-									_tasks.pop_back();
-									continue;
-								}
+						if (_tasks.size() > kept_count + LARGE_QUEUE_SORT_THRESHOLD) {
+							// Large queue: calling `get_priority` on every task and sorting them takes milliseconds,
+							// during which every worker would wait on this mutex. Take the tasks out, so this thread
+							// alone owns them while it updates them, then merge them back.
+							const size_t moved_count = _tasks.size() - kept_count;
+							tasks_to_sort.resize(moved_count);
+							std::copy(_tasks.begin(), _tasks.begin() + moved_count, tasks_to_sort.begin());
+							_tasks.erase(_tasks.begin(), _tasks.begin() + moved_count);
+							_is_sorting_outside_lock = true;
 
-								++i;
-							}
+						} else {
+							update_priorities_and_sort(_tasks, cancelled_tasks);
 						}
-
-						SortArray<TaskItem, TaskComparator> sorter;
-						sorter.sort(_tasks.data(), _tasks.size());
-
-						_last_priority_update_time_ms = Time::get_singleton()->get_ticks_msec();
 					}
 
 					// Pick task with highest priority if possible
@@ -302,6 +301,20 @@ void ThreadedTaskRunner::thread_func(ThreadData &data) {
 				task_queue_was_empty = _tasks.size() == 0;
 
 			} // Tasks queue mutex lock
+		}
+
+		if (tasks_to_sort.size() > 0) {
+			ZN_PROFILE_SCOPE_NAMED("Sorting outside lock");
+			update_priorities_and_sort(tasks_to_sort, cancelled_tasks);
+			{
+				MutexLock lock(_tasks_mutex);
+				merge_sorted_tasks(tasks_to_sort);
+				_is_sorting_outside_lock = false;
+			}
+			// Other threads may have found the queue empty in the meantime and started waiting
+			for (unsigned int i = 0; i < _thread_count; ++i) {
+				_tasks_semaphore.post();
+			}
 		}
 
 		if (cancelled_tasks.size() > 0) {
@@ -417,6 +430,39 @@ void ThreadedTaskRunner::thread_func(ThreadData &data) {
 	data.debug_state = STATE_STOPPED;
 }
 
+void ThreadedTaskRunner::update_priorities_and_sort(
+		StdVector<TaskItem> &items,
+		StdVector<IThreadedTask *> &cancelled_tasks
+) {
+	{
+		ZN_PROFILE_SCOPE_NAMED("Update priorities");
+		for (unsigned int i = 0; i < items.size();) {
+			TaskItem &item = items[i];
+			// Must come before `is_cancelled`: some tasks decide whether they are too far from viewers in
+			// `get_priority`.
+			item.cached_priority = item.task->get_priority();
+
+			if (item.task->is_cancelled()) {
+				cancelled_tasks.push_back(item.task);
+				items[i] = items.back();
+				items.pop_back();
+				continue;
+			}
+
+			++i;
+		}
+	}
+	std::sort(items.begin(), items.end(), TaskComparator());
+}
+
+// Merges sorted tasks into `_tasks`, which must be sorted too. Clears `items`.
+void ThreadedTaskRunner::merge_sorted_tasks(StdVector<TaskItem> &items) {
+	const size_t old_size = _tasks.size();
+	append_array(_tasks, items);
+	items.clear();
+	std::inplace_merge(_tasks.begin(), _tasks.begin() + old_size, _tasks.end(), TaskComparator());
+}
+
 void ThreadedTaskRunner::wait_for_all_tasks() {
 	const uint32_t suspicious_delay_msec = 10'000;
 
@@ -434,7 +480,7 @@ void ThreadedTaskRunner::wait_for_all_tasks() {
 		}
 		if (!any_staged_tasks) {
 			MutexLock lock(_tasks_mutex);
-			if (_tasks.size() == 0) {
+			if (_tasks.size() == 0 && !_is_sorting_outside_lock) {
 				MutexLock lock2(_spinning_tasks_mutex);
 				if (_spinning_tasks.size() == 0) {
 					break;

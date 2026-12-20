@@ -184,6 +184,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_slot_map);
 	VOXEL_TEST(test_box_blur);
 	VOXEL_TEST(test_threaded_task_postponing);
+	VOXEL_BENCHMARK(bench_threaded_task_runner_large_queue);
 	VOXEL_TEST(test_spatial_lock_misc);
 	VOXEL_TEST(test_spatial_lock_2d);
 	VOXEL_TEST(test_spatial_lock_spam);
@@ -207,6 +208,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_buffer_size_in_bytes_for_large_volume);
 	VOXEL_TEST(test_voxel_buffer_default_sdf_32bit);
 	VOXEL_TEST(test_voxel_buffer_paste_masked_dst_channel_order);
+	VOXEL_TEST(test_voxel_buffer_paste_masked_matches_reference);
+	VOXEL_BENCHMARK(bench_voxel_buffer_paste_masked);
 	VOXEL_TEST(test_voxel_tool_buffer_copy);
 	VOXEL_TEST(test_raycast_sdf);
 	VOXEL_TEST(test_raycast_blocky);
@@ -216,6 +219,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_graph_constant_reduction);
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 	VOXEL_TEST(test_transvoxel_issue772);
+	VOXEL_BENCHMARK(bench_transvoxel_regular_mesh);
 #endif
 #ifdef VOXEL_ENABLE_INSTANCER
 	VOXEL_TEST(test_instance_generator_material_filter_issue774);

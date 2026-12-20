@@ -138,7 +138,8 @@ public:
 
 	ReuseCell &get_reuse_cell(Vector3i pos) {
 		unsigned int j = pos.z & 1;
-		unsigned int i = pos.y * _block_size.x + pos.x;
+		// Same layout as voxel data (Y innermost), which is the order the regular mesh pass visits cells
+		unsigned int i = pos.x * _block_size.y + pos.y;
 		ZN_DEV_ASSERT(i < _cache[j].size());
 		return _cache[j][i];
 	}

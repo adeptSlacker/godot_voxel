@@ -135,6 +135,12 @@ private:
 		}
 	};
 
+	// Above this many queued tasks, periodic priority updates happen outside of the queue mutex
+	static constexpr size_t LARGE_QUEUE_SORT_THRESHOLD = 2048;
+
+	static void update_priorities_and_sort(StdVector<TaskItem> &items, StdVector<IThreadedTask *> &cancelled_tasks);
+	void merge_sorted_tasks(StdVector<TaskItem> &items);
+
 	static void thread_func_static(void *p_data);
 	void thread_func(ThreadData &data);
 
@@ -170,6 +176,9 @@ private:
 
 	uint32_t _priority_update_period_ms = 32;
 	uint64_t _last_priority_update_time_ms = 0;
+	// True while a worker has taken most of `_tasks` out to update their priorities without holding `_tasks_mutex`.
+	// Guarded by `_tasks_mutex`.
+	bool _is_sorting_outside_lock = false;
 
 	// This boolean is also guarded with `_tasks_mutex`.
 	// Tasks marked as "serial" must be executed by only one thread at a time.
