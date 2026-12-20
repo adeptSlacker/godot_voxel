@@ -184,6 +184,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_slot_map);
 	VOXEL_TEST(test_box_blur);
 	VOXEL_TEST(test_threaded_task_postponing);
+	VOXEL_BENCHMARK(bench_threaded_task_runner_large_queue);
 	VOXEL_TEST(test_spatial_lock_misc);
 	VOXEL_TEST(test_spatial_lock_2d);
 	VOXEL_TEST(test_spatial_lock_spam);

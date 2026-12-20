@@ -6,6 +6,8 @@
 #include "../../util/godot/core/random_pcg.h"
 #include "../../util/io/log.h"
 #include "../../util/io/std_string_text_writer.h"
+#include "../../util/math/funcs.h"
+#include "../../util/math/vector3f.h"
 #include "../../util/math/vector3i.h"
 #include "../../util/memory/memory.h"
 #include "../../util/profiling.h"
@@ -459,6 +461,107 @@ void test_threaded_task_postponing() {
 		ofs << "\n\t]\n}\n";
 	}
 #endif
+}
+
+// Measures how the task runner copes with a large queue: the periodic priority update and sort run under the queue
+// mutex, so every worker waits for them. Tasks mimic the real ones: their priority is the distance to a viewer that
+// keeps moving, and their work is a short busy loop.
+void bench_threaded_task_runner_large_queue() {
+	struct Viewers {
+		std::atomic<float> x = { 0.f };
+	};
+
+	class BenchTask : public IThreadedTask {
+	public:
+		Vector3f position;
+		const Viewers *viewers;
+		uint32_t work_usec;
+		uint64_t padding[8]; // Real tasks are a few hundred bytes, spread over the heap
+
+		BenchTask(Vector3f p_pos, const Viewers *p_viewers, uint32_t p_work_usec) :
+				position(p_pos), viewers(p_viewers), work_usec(p_work_usec) {}
+
+		void run(ThreadedTaskContext &ctx) override {
+			const uint64_t end = Time::get_singleton()->get_ticks_usec() + work_usec;
+			while (Time::get_singleton()->get_ticks_usec() < end) {
+			}
+		}
+
+		TaskPriority get_priority() override {
+			const Vector3f viewer(viewers->x.load(std::memory_order_relaxed), 0.f, 0.f);
+			const float d = Math::sqrt(math::distance_squared(viewer, position));
+			TaskPriority p;
+			p.band0 = math::max(TaskPriority::BAND_MAX - (static_cast<int>(d) >> 4), 0);
+			p.band1 = 1;
+			p.band2 = 2;
+			p.band3 = 0;
+			return p;
+		}
+	};
+
+	struct Case {
+		uint32_t task_count;
+		uint32_t work_usec;
+		uint32_t batch_size;
+	};
+
+	const Case cases[] = {
+		{ 20'000, 200, 20'000 }, //
+		{ 100'000, 40, 100'000 }, //
+		{ 100'000, 40, 2'000 }, //
+	};
+
+	const unsigned int thread_count = math::max(OS::get_singleton()->get_processor_count(), 2);
+
+	for (const Case &c : cases) {
+		Viewers viewers;
+		ThreadedTaskRunner runner;
+		runner.set_thread_count(thread_count);
+		runner.set_priority_update_period(200);
+
+		RandomPCG rng;
+		rng.seed(131183);
+
+		StdVector<IThreadedTask *> tasks;
+		tasks.reserve(c.task_count);
+		for (unsigned int i = 0; i < c.task_count; ++i) {
+			const Vector3f pos(rng.randf() * 4000.f - 2000.f, rng.randf() * 200.f, rng.randf() * 4000.f - 2000.f);
+			tasks.push_back(ZN_NEW(BenchTask(pos, &viewers, c.work_usec)));
+		}
+
+		const uint64_t time_before = Time::get_singleton()->get_ticks_usec();
+
+		unsigned int completed = 0;
+		unsigned int enqueued = 0;
+		while (completed < c.task_count) {
+			if (enqueued < c.task_count) {
+				const unsigned int n = math::min(c.batch_size, c.task_count - enqueued);
+				runner.enqueue(Span<IThreadedTask *>(tasks.data() + enqueued, n), false);
+				enqueued += n;
+			}
+			viewers.x.store(viewers.x.load() + 1.f);
+			runner.dequeue_completed_tasks([&completed](IThreadedTask *task) {
+				ZN_DELETE(task);
+				++completed;
+			});
+			Thread::sleep_usec(1000);
+		}
+
+		const uint64_t elapsed_usec = Time::get_singleton()->get_ticks_usec() - time_before;
+		const uint64_t ideal_usec = uint64_t(c.task_count) * c.work_usec / thread_count;
+
+		print_line(
+				format("bench_threaded_task_runner_large_queue: {} tasks of {} us, batches of {}, {} threads: {} ms "
+					   "(ideal {} ms, overhead {}%)",
+					   c.task_count,
+					   c.work_usec,
+					   c.batch_size,
+					   thread_count,
+					   elapsed_usec / 1000,
+					   ideal_usec / 1000,
+					   static_cast<int>(100.0 * (double(elapsed_usec) / double(ideal_usec) - 1.0)))
+		);
+	}
 }
 
 } // namespace zylann::tests
