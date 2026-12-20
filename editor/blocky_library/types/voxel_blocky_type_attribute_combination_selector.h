@@ -31,7 +31,7 @@ private:
 	bool get_attribute_editor_index(const StringName &attrib_name, unsigned int &out_index) const;
 
 	void _on_type_changed();
-	void _on_attribute_editor_value_selected(int value_index, int editor_index);
+	void _on_attribute_editor_value_selected(int value_index, StringName attrib_name);
 
 	static void _bind_methods();
 

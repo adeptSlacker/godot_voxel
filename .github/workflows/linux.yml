@@ -42,6 +42,18 @@ jobs:
             warnings: extra
             werror: yes
 
+          # --- Runs the module's test suite ---
+
+          - name: 4.8 Editor Tests
+            precision: single
+            target: editor
+            production: no
+            executable_name: godot.linuxbsd.editor.x86_64
+            godot_base_branch: "4.8-stable"
+            warnings: extra
+            werror: yes
+            voxel_tests: yes
+
           # --- Builds with artifacts ---
 
           - name: 4.8 Editor
@@ -119,11 +131,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{github.workspace}}/.scons_cache/
-          key: ${{matrix.executable_name}}-${{matrix.godot_base_branch}}-${{github.ref}}-${{github.sha}}
+          key: ${{matrix.name}}-${{matrix.godot_base_branch}}-${{github.ref}}-${{github.sha}}
           restore-keys: |
-            ${{matrix.executable_name}}-${{matrix.godot_base_branch}}-${{github.ref}}-${{github.sha}}
-            ${{matrix.executable_name}}-${{matrix.godot_base_branch}}-${{github.ref}}
-            ${{matrix.executable_name}}-${{matrix.godot_base_branch}}
+            ${{matrix.name}}-${{matrix.godot_base_branch}}-${{github.ref}}-${{github.sha}}
+            ${{matrix.name}}-${{matrix.godot_base_branch}}-${{github.ref}}
+            ${{matrix.name}}-${{matrix.godot_base_branch}}
 
       # [Already provided by the custom buildroot]
       # Use python 3.x release (works cross platform; best to keep self contained in it's own step)
@@ -157,7 +169,18 @@ jobs:
           SCONS_CACHE_LIMIT: 4096
         run: |
           PATH=${GITHUB_WORKSPACE}/x86_64-godot-linux-gnu_sdk-buildroot/bin:$PATH
-          scons verbose=yes warnings=${{matrix.warnings}} werror=${{matrix.werror}} strict_checks=yes platform=linuxbsd tests=no dev_build=no target=${{matrix.target}} production=${{matrix.production}} precision=${{matrix.precision}} "cache_path=${{github.workspace}}/.scons_cache/" cache_limit=${{env.SCONS_CACHE_LIMIT_GB}}
+          scons verbose=yes warnings=${{matrix.warnings}} werror=${{matrix.werror}} strict_checks=yes platform=linuxbsd tests=no dev_build=no target=${{matrix.target}} production=${{matrix.production}} precision=${{matrix.precision}} voxel_tests=${{matrix.voxel_tests || 'no'}} "cache_path=${{github.workspace}}/.scons_cache/" cache_limit=${{env.SCONS_CACHE_LIMIT_GB}}
+
+      # Run the module's tests in a throwaway project. A failed test traps, so the step fails on a non-zero exit code.
+      # The GPU test is excluded (no Vulkan device on the runner).
+      - name: Run voxel tests
+        if: ${{ matrix.voxel_tests == 'yes' }}
+        timeout-minutes: 20
+        run: |
+          mkdir -p voxel_tests_project
+          touch voxel_tests_project/project.godot
+          cp modules/voxel/misc/run_tests.gd voxel_tests_project/
+          ./bin/${{matrix.executable_name}} --headless --path voxel_tests_project -s run_tests.gd
 
       # Make build available
       - uses: actions/upload-artifact@v4

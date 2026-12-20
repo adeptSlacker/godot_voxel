@@ -3,6 +3,7 @@
 #include "../../generators/graph/node_type_db.h"
 #include "../../generators/graph/voxel_generator_graph.h"
 #include "../../terrain/voxel_node.h"
+#include "../../util/containers/container_funcs.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/godot/classes/button.h"
 #include "../../util/godot/classes/canvas_item.h"
@@ -25,6 +26,7 @@
 #include "../../util/godot/core/array.h"
 #include "../../util/godot/core/input_enums.h"
 #include "../../util/godot/core/mouse_button.h"
+#include "../../util/godot/core/string.h"
 #include "../../util/godot/editor_scale.h"
 #include "../../util/io/log.h"
 #include "../../util/macros.h"
@@ -756,10 +758,15 @@ void VoxelGraphEditor::delete_selected_nodes() {
 	StdVector<ProgramGraph::Connection> all_connections;
 	_graph->get_connections(all_connections);
 
+	StdVector<uint32_t> erased_node_ids;
+
+	// Undo operations run in the order they are added. Restore every node with all its state first, and only then
+	// restore connections, so connections between two deleted nodes and into Expression inputs can be made.
 	for (size_t i = 0; i < to_erase.size(); ++i) {
 		const VoxelGraphEditorNode *node_view = to_erase[i];
 		const uint32_t node_id = node_view->get_generator_node_id();
 		const uint32_t node_type_id = _graph->get_node_type_id(node_id);
+		erased_node_ids.push_back(node_id);
 
 		_undo_redo->add_do_method(_graph.ptr(), "remove_node", node_id);
 		_undo_redo->add_do_method(this, "remove_node_gui", node_view->get_name());
@@ -775,6 +782,9 @@ void VoxelGraphEditor::delete_selected_nodes() {
 			);
 		}
 
+		_undo_redo->add_undo_method(_graph.ptr(), "set_node_name", node_id, _graph->get_node_name(node_id));
+		_undo_redo->add_undo_method(_graph.ptr(), "set_node_gui_size", node_id, _graph->get_node_gui_size(node_id));
+
 		// Params undo
 		const size_t param_count = NodeTypeDB::get_singleton().get_type(node_type_id).params.size();
 		for (size_t j = 0; j < param_count; ++j) {
@@ -782,34 +792,50 @@ void VoxelGraphEditor::delete_selected_nodes() {
 			_undo_redo->add_undo_method(_graph.ptr(), "set_node_param", node_id, ZN_SIZE_T_TO_VARIANT(j), param_value);
 		}
 
-		_undo_redo->add_undo_method(this, "create_node_gui", node_id);
-
-		// Connections undo
-		for (size_t j = 0; j < all_connections.size(); ++j) {
-			const ProgramGraph::Connection &con = all_connections[j];
-
-			if (con.src.node_id == node_id || con.dst.node_id == node_id) {
-				_undo_redo->add_undo_method(
-						_graph.ptr(),
-						"add_connection",
-						con.src.node_id,
-						con.src.port_index,
-						con.dst.node_id,
-						con.dst.port_index
-				);
-
-				const String src_node_name = node_to_gui_name(con.src.node_id);
-				const String dst_node_name = node_to_gui_name(con.dst.node_id);
-				_undo_redo->add_undo_method(
-						_graph_edit,
-						"connect_node",
-						src_node_name,
-						con.src.port_index,
-						dst_node_name,
-						con.dst.port_index
-				);
+		// Expression inputs are dynamic, they must exist before default inputs and connections are restored
+		if (node_type_id == VoxelGraphFunction::NODE_EXPRESSION) {
+			StdVector<StdString> input_names;
+			_graph->get_expression_node_inputs(node_id, input_names);
+			PackedStringArray input_names_psa;
+			for (const StdString &input_name : input_names) {
+				input_names_psa.push_back(to_godot(input_name));
 			}
+			_undo_redo->add_undo_method(_graph.ptr(), "set_expression_node_inputs", node_id, input_names_psa);
 		}
+
+		// Default inputs undo
+		const unsigned int input_count = _graph->get_node_input_count(node_id);
+		for (unsigned int j = 0; j < input_count; ++j) {
+			_undo_redo->add_undo_method(
+					_graph.ptr(), "set_node_default_input", node_id, j, _graph->get_node_default_input(node_id, j)
+			);
+		}
+		_undo_redo->add_undo_method(
+				_graph.ptr(),
+				"set_node_default_inputs_autoconnect",
+				node_id,
+				_graph->get_node_default_inputs_autoconnect(node_id)
+		);
+
+		_undo_redo->add_undo_method(this, "create_node_gui", node_id);
+	}
+
+	// Connections undo
+	for (const ProgramGraph::Connection &con : all_connections) {
+		if (!contains(to_span_const(erased_node_ids), con.src.node_id) &&
+			!contains(to_span_const(erased_node_ids), con.dst.node_id)) {
+			continue;
+		}
+		// Each connection is visited once, even when both of its ends are deleted
+		_undo_redo->add_undo_method(
+				_graph.ptr(), "add_connection", con.src.node_id, con.src.port_index, con.dst.node_id, con.dst.port_index
+		);
+
+		const String src_node_name = node_to_gui_name(con.src.node_id);
+		const String dst_node_name = node_to_gui_name(con.dst.node_id);
+		_undo_redo->add_undo_method(
+				_graph_edit, "connect_node", src_node_name, con.src.port_index, dst_node_name, con.dst.port_index
+		);
 	}
 
 	_undo_redo->commit_action();

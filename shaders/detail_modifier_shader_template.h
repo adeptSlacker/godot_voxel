@@ -1,7 +1,7 @@
 // Generated file
 
 // clang-format off
-const char *g_detail_modifier_shader_template_0 = 
+const char *g_detail_modifier_shader_template_0 =
 "#version 450\n"
 "\n"
 "// Takes a list of positions and evaluates a signed distance field in 4 locations around them.\n"
@@ -45,7 +45,7 @@ const char *g_detail_modifier_shader_template_0 =
 // clang-format on
 
 // clang-format off
-const char *g_detail_modifier_shader_template_1 = 
+const char *g_detail_modifier_shader_template_1 =
 "\n"
 "float sd_smooth_union(float a, float b, float s) {\n"
 "	const float h = clamp(0.5 + 0.5 * (b - a) / s, 0.0, 1.0);\n"
@@ -120,6 +120,5 @@ const char *g_detail_modifier_shader_template_1 =
 "	u_out_sd.values[sdi + 1] = sd1;\n"
 "	u_out_sd.values[sdi + 2] = sd2;\n"
 "	u_out_sd.values[sdi + 3] = sd3;\n"
-"}\n"
-"\n";
+"}\n";
 // clang-format on

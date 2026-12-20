@@ -50,7 +50,8 @@ public:
 	}
 
 private:
-	mutable std::shared_timed_mutex _mutex;
+	// Not `shared_timed_mutex`: no timed locking is used, and the timed variant is several times slower on MSVC.
+	mutable std::shared_mutex _mutex;
 };
 
 class RWLockRead {

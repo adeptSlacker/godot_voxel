@@ -249,7 +249,9 @@ void ZN_NoiseAnalysisWindow::_notification(int p_what) {
 
 		case NOTIFICATION_VISIBILITY_CHANGED:
 			if (!is_visible()) {
-				// Release reference when the window is closed
+				// Stop any analysis in progress, then release the reference when the window is closed
+				set_process(false);
+				_calculate_button->set_disabled(false);
 				set_noise(Ref<ZN_FastNoiseLite>());
 			}
 			break;
