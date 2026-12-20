@@ -18,6 +18,8 @@ void test_voxel_buffer_size_in_bytes_for_large_volume();
 void test_voxel_buffer_default_sdf_32bit();
 void test_voxel_buffer_paste_masked_dst_channel_order();
 void test_voxel_tool_buffer_copy();
+void test_voxel_buffer_paste_masked_matches_reference();
+void bench_voxel_buffer_paste_masked();
 
 } // namespace zylann::voxel::tests
 

@@ -4,6 +4,9 @@
 #include "../../storage/metadata/voxel_metadata_variant.h"
 #include "../../storage/voxel_buffer_gd.h"
 #include "../../streams/voxel_block_serializer.h"
+#include "../../util/containers/dynamic_bitset.h"
+#include "../../util/godot/classes/time.h"
+#include "../../util/godot/core/random_pcg.h"
 #include "../../util/io/log.h"
 #include "../../util/string/format.h"
 #include "../../util/string/std_string.h"
@@ -922,6 +925,227 @@ void test_voxel_tool_buffer_copy() {
 	tool->smooth_sphere(Vector3(4, 4, 4), 2.f, 1);
 	ZN_TEST_ASSERT(vb.get_voxel_f(Vector3i(4, 4, 4), VoxelBuffer::CHANNEL_SDF) < 0.f);
 	ZN_TEST_ASSERT(vb.get_voxel_f(Vector3i(5, 4, 4), VoxelBuffer::CHANNEL_SDF) < 0.f);
+}
+
+// Masked pastes have fast paths when channel depths match. Checks them against a plain per-voxel reference, with
+// uniform and non-uniform buffers, and with the mask on the pasted channel or on another one.
+void test_voxel_buffer_paste_masked_matches_reference() {
+	const uint8_t type_channel = VoxelBuffer::CHANNEL_TYPE;
+	const uint8_t other_channel = VoxelBuffer::CHANNEL_DATA5;
+	const uint64_t src_mask_value = 0;
+	const uint64_t dst_mask_value = 1;
+	const Vector3i src_size(7, 9, 6);
+	const Vector3i dst_size(10, 8, 11);
+	const Vector3i paste_pos(5, -2, 3);
+
+	RandomPCG rng;
+	rng.seed(1234);
+
+	const auto make_buffer = [&rng](Vector3i size, VoxelBuffer::Depth depth, bool uniform) {
+		VoxelBuffer *b = ZN_NEW(VoxelBuffer(VoxelBuffer::ALLOCATOR_DEFAULT));
+		b->set_channel_depth(type_channel, depth);
+		b->set_channel_depth(other_channel, depth);
+		b->create(size);
+		if (uniform) {
+			b->fill(1, type_channel);
+			b->fill(0, other_channel);
+		} else {
+			Vector3i pos;
+			for (pos.z = 0; pos.z < size.z; ++pos.z) {
+				for (pos.x = 0; pos.x < size.x; ++pos.x) {
+					for (pos.y = 0; pos.y < size.y; ++pos.y) {
+						b->set_voxel(rng.rand() % 4, pos, type_channel);
+						b->set_voxel(rng.rand() % 3, pos, other_channel);
+					}
+				}
+			}
+		}
+		return b;
+	};
+
+	struct Case {
+		VoxelBuffer::Depth depth;
+		bool src_uniform;
+		bool dst_uniform;
+		uint8_t mask_channel;
+		bool dst_mask;
+	};
+
+	StdVector<Case> cases;
+	for (const VoxelBuffer::Depth depth : { VoxelBuffer::DEPTH_8_BIT, VoxelBuffer::DEPTH_16_BIT }) {
+		for (const bool src_uniform : { false, true }) {
+			for (const bool dst_uniform : { false, true }) {
+				for (const uint8_t mask_channel : { type_channel, other_channel }) {
+					for (const bool dst_mask : { false, true }) {
+						cases.push_back(Case{ depth, src_uniform, dst_uniform, mask_channel, dst_mask });
+					}
+				}
+			}
+		}
+	}
+
+	const uint8_t channels_array[] = { type_channel, other_channel };
+	const Span<const uint8_t> channels(channels_array, 2);
+
+	for (const Case &c : cases) {
+		VoxelBuffer *src = make_buffer(src_size, c.depth, c.src_uniform);
+		VoxelBuffer *dst = make_buffer(dst_size, c.depth, c.dst_uniform);
+
+		VoxelBuffer expected(VoxelBuffer::ALLOCATOR_DEFAULT);
+		dst->copy_to(expected, false);
+
+		// Reference: channels in the given order, except the destination mask channel goes last
+		StdVector<uint8_t> channel_order;
+		for (const uint8_t ch : channels) {
+			if (!(c.dst_mask && ch == c.mask_channel)) {
+				channel_order.push_back(ch);
+			}
+		}
+		if (c.dst_mask) {
+			channel_order.push_back(c.mask_channel);
+		}
+		for (const uint8_t ch : channel_order) {
+			Vector3i pos;
+			for (pos.z = 0; pos.z < dst_size.z; ++pos.z) {
+				for (pos.x = 0; pos.x < dst_size.x; ++pos.x) {
+					for (pos.y = 0; pos.y < dst_size.y; ++pos.y) {
+						const Vector3i src_pos = pos - paste_pos;
+						if (!Box3i(Vector3i(), src_size).contains(src_pos)) {
+							continue;
+						}
+						if (src->get_voxel(src_pos, c.mask_channel) == src_mask_value) {
+							continue;
+						}
+						if (c.dst_mask && expected.get_voxel(pos, c.mask_channel) != dst_mask_value) {
+							continue;
+						}
+						const uint64_t v = src->get_voxel(src_pos, ch);
+						// Like the paste functions, only write changes, so uniform channels stay uniform
+						if (expected.get_voxel(pos, ch) != v) {
+							expected.set_voxel(v, pos, ch);
+						}
+					}
+				}
+			}
+		}
+
+		if (c.dst_mask) {
+			paste_src_masked_dst_writable_value(
+					channels,
+					*src,
+					c.mask_channel,
+					src_mask_value,
+					*dst,
+					paste_pos,
+					c.mask_channel,
+					dst_mask_value,
+					false
+			);
+		} else {
+			paste_src_masked(channels, *src, c.mask_channel, src_mask_value, *dst, paste_pos, false);
+		}
+
+		ZN_TEST_ASSERT(dst->equals(expected));
+
+		ZN_DELETE(src);
+		ZN_DELETE(dst);
+	}
+}
+
+// Times masked pastes of a tree-like structure into terrain blocks, which is how blocky games place structures.
+void bench_voxel_buffer_paste_masked() {
+	const VoxelBuffer::ChannelId channel = VoxelBuffer::CHANNEL_TYPE;
+	const uint8_t channel_u8 = channel;
+	const uint64_t air = 0;
+	const uint64_t leaves = 3;
+
+	// 16x24x16 structure: a trunk and a ball of leaves, the rest is air (about 80% of it)
+	VoxelBuffer src(VoxelBuffer::ALLOCATOR_DEFAULT);
+	src.create(Vector3i(16, 24, 16));
+	{
+		Vector3i pos;
+		for (pos.z = 0; pos.z < src.get_size().z; ++pos.z) {
+			for (pos.x = 0; pos.x < src.get_size().x; ++pos.x) {
+				for (pos.y = 0; pos.y < src.get_size().y; ++pos.y) {
+					uint64_t v = air;
+					if (pos.x == 8 && pos.z == 8 && pos.y < 18) {
+						v = 2;
+					} else if (Vector3(pos).distance_to(Vector3(8, 16, 8)) < 7.f) {
+						v = leaves;
+					}
+					src.set_voxel(v, pos, channel);
+				}
+			}
+		}
+	}
+
+	// Destination: a 32^3 block with ground in the lower half
+	VoxelBuffer dst_template(VoxelBuffer::ALLOCATOR_DEFAULT);
+	dst_template.create(Vector3iUtil::create(32));
+	dst_template.fill_area(1, Vector3i(), Vector3i(32, 12, 32), channel);
+
+	DynamicBitset writable;
+	writable.resize_no_init(8);
+	writable.fill(false);
+	writable.set(air, true);
+	writable.set(leaves, true);
+
+	struct Case {
+		const char *name;
+		int mode;
+		bool uniform_dst;
+	};
+	const Case cases[] = {
+		{ "src_masked", 0, false },
+		{ "src_masked_dst_writable_value", 1, false },
+		{ "src_masked_dst_writable_bitarray", 2, false },
+		{ "src_masked into uniform air block", 0, true },
+	};
+
+	const unsigned int iterations = 2000;
+	const Vector3i paste_pos(8, 10, 8);
+
+	for (const Case &c : cases) {
+		VoxelBuffer dst(VoxelBuffer::ALLOCATOR_DEFAULT);
+		uint64_t total_usec = 0;
+		for (unsigned int i = 0; i < iterations; ++i) {
+			if (c.uniform_dst) {
+				dst.create(Vector3iUtil::create(32));
+			} else {
+				dst_template.copy_to(dst, false);
+			}
+			const uint64_t t0 = Time::get_singleton()->get_ticks_usec();
+			switch (c.mode) {
+				case 0:
+					paste_src_masked(to_single_element_span(channel_u8), src, channel, air, dst, paste_pos, false);
+					break;
+				case 1:
+					paste_src_masked_dst_writable_value(
+							to_single_element_span(channel_u8), src, channel, air, dst, paste_pos, channel, air, false
+					);
+					break;
+				case 2:
+					paste_src_masked_dst_writable_bitarray(
+							to_single_element_span(channel_u8),
+							src,
+							channel,
+							air,
+							dst,
+							paste_pos,
+							channel,
+							writable,
+							false
+					);
+					break;
+			}
+			total_usec += Time::get_singleton()->get_ticks_usec() - t0;
+		}
+		print_line(
+				format("bench_voxel_buffer_paste_masked {}: {} ns per paste of 16x24x16",
+					   c.name,
+					   total_usec * 1000 / iterations)
+		);
+	}
 }
 
 } // namespace zylann::voxel::tests

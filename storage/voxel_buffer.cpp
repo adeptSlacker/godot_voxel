@@ -1486,6 +1486,110 @@ void paste(
 	}
 }
 
+namespace {
+
+// Reads one channel by index. Loops use it instead of `get_voxel`, which repeats bounds checks, the compression
+// branch and the depth switch for every voxel.
+template <typename T>
+struct ChannelReader {
+	const T *data = nullptr; // null when the channel is uniform
+	T uniform_value = 0;
+
+	ChannelReader(const VoxelBuffer &buffer, unsigned int channel) {
+		Span<const uint8_t> bytes;
+		if (buffer.get_channel_as_bytes_read_only(channel, bytes)) {
+			data = reinterpret_cast<const T *>(bytes.data());
+		} else {
+			uniform_value = static_cast<T>(buffer.get_voxel(Vector3i(), channel));
+		}
+	}
+
+	inline T get(size_t i) const {
+		return data != nullptr ? data[i] : uniform_value;
+	}
+};
+
+// Copies `channel` from `src` into `dst` over `dst_box`, for voxels where `can_paste(src_index, dst_index)` is true.
+// `dst_box` must be inside `dst`, and `dst_box` moved by `-dst_base_pos` must be inside `src`. The channel must have
+// depth T in both buffers. Like `set_voxel`, a uniform destination is only decompressed when a voxel changes.
+template <typename T, typename FCanPaste>
+void paste_channel_typed(
+		const VoxelBuffer &src_buffer,
+		VoxelBuffer &dst_buffer,
+		const unsigned int channel,
+		const Box3i dst_box,
+		const Vector3i dst_base_pos,
+		FCanPaste can_paste
+) {
+	const ChannelReader<T> src(src_buffer, channel);
+
+	T *dst = nullptr;
+	T dst_uniform_value = 0;
+	{
+		Span<uint8_t> bytes;
+		if (dst_buffer.get_channel_as_bytes(channel, bytes)) {
+			dst = reinterpret_cast<T *>(bytes.data());
+		} else {
+			dst_uniform_value = static_cast<T>(dst_buffer.get_voxel(Vector3i(), channel));
+		}
+	}
+
+	const Vector3i src_size = src_buffer.get_size();
+	const Vector3i dst_size = dst_buffer.get_size();
+	const Vector3i min_pos = dst_box.position;
+	const Vector3i max_pos = dst_box.position + dst_box.size;
+
+	Vector3i pos;
+	for (pos.z = min_pos.z; pos.z < max_pos.z; ++pos.z) {
+		for (pos.x = min_pos.x; pos.x < max_pos.x; ++pos.x) {
+			const Vector3i row_pos(pos.x, min_pos.y, pos.z);
+			size_t dst_i = Vector3iUtil::get_zxy_index(row_pos, dst_size);
+			size_t src_i = Vector3iUtil::get_zxy_index(row_pos - dst_base_pos, src_size);
+
+			for (pos.y = min_pos.y; pos.y < max_pos.y; ++pos.y, ++dst_i, ++src_i) {
+				if (!can_paste(src_i, dst_i)) {
+					continue;
+				}
+				const T v = src.get(src_i);
+				if (dst == nullptr) {
+					if (v == dst_uniform_value) {
+						continue;
+					}
+					dst_buffer.decompress_channel(channel);
+					Span<uint8_t> bytes;
+					ZN_ASSERT_RETURN(dst_buffer.get_channel_as_bytes(channel, bytes));
+					dst = reinterpret_cast<T *>(bytes.data());
+				}
+				dst[dst_i] = v;
+			}
+		}
+	}
+}
+
+// Calls `f` with a zero value of the integer type matching `depth`.
+template <typename F>
+inline void dispatch_depth(const VoxelBuffer::Depth depth, F f) {
+	switch (depth) {
+		case VoxelBuffer::DEPTH_8_BIT:
+			f(uint8_t(0));
+			break;
+		case VoxelBuffer::DEPTH_16_BIT:
+			f(uint16_t(0));
+			break;
+		case VoxelBuffer::DEPTH_32_BIT:
+			f(uint32_t(0));
+			break;
+		case VoxelBuffer::DEPTH_64_BIT:
+			f(uint64_t(0));
+			break;
+		default:
+			ZN_PRINT_ERROR("Unknown depth");
+			break;
+	}
+}
+
+} // namespace
+
 void paste_src_masked(
 		Span<const uint8_t> channels,
 		const VoxelBuffer &src_buffer,
@@ -1497,8 +1601,29 @@ void paste_src_masked(
 ) {
 	const Box3i dst_box = Box3i(dst_base_pos, src_buffer.get_size()).clipped(dst_buffer.get_size());
 
+	const VoxelBuffer::Depth src_mask_depth = src_buffer.get_channel_depth(src_mask_channel);
+
 	for (const uint8_t channel : channels) {
-		if (channel == src_mask_channel) {
+		const VoxelBuffer::Depth depth = dst_buffer.get_channel_depth(channel);
+
+		if (src_buffer.get_channel_depth(channel) == depth && src_mask_depth == depth) {
+			// Fast path, when depths match (the usual case)
+			dispatch_depth(depth, [&](auto zero) {
+				using T = decltype(zero);
+				const ChannelReader<T> src_mask(src_buffer, src_mask_channel);
+				paste_channel_typed<T>(
+						src_buffer,
+						dst_buffer,
+						channel,
+						dst_box,
+						dst_base_pos,
+						[&src_mask, src_mask_value](size_t src_i, size_t dst_i) {
+							return src_mask.get(src_i) != src_mask_value;
+						}
+				);
+			});
+
+		} else if (channel == src_mask_channel) {
 			dst_buffer.read_write_action(
 					dst_box,
 					channel,
@@ -1626,8 +1751,34 @@ void paste_src_masked_dst_predicate(
 		);
 	}
 
+	const VoxelBuffer::Depth src_mask_depth = src_buffer.get_channel_depth(src_mask_channel);
+	const VoxelBuffer::Depth dst_mask_depth = dst_buffer.get_channel_depth(dst_mask_channel);
+
 	const auto paste_channel = [&](const uint8_t channel) {
-		if (channel == src_mask_channel && channel == dst_mask_channel) {
+		const VoxelBuffer::Depth depth = dst_buffer.get_channel_depth(channel);
+
+		if (src_buffer.get_channel_depth(channel) == depth && src_mask_depth == depth && dst_mask_depth == depth) {
+			// Fast path, when depths match (the usual case).
+			// The destination mask can be the pasted channel. Reading it through a reader made before pasting is
+			// still correct: each voxel is read before it is written and visited only once, and if the channel was
+			// uniform, voxels not written yet still have the uniform value after it gets decompressed.
+			dispatch_depth(depth, [&](auto zero) {
+				using T = decltype(zero);
+				const ChannelReader<T> src_mask(src_buffer, src_mask_channel);
+				const ChannelReader<T> dst_mask(dst_buffer, dst_mask_channel);
+				paste_channel_typed<T>(
+						src_buffer,
+						dst_buffer,
+						channel,
+						dst_box,
+						dst_base_pos,
+						[&src_mask, src_mask_value, &dst_mask, &dst_predicate](size_t src_i, size_t dst_i) {
+							return src_mask.get(src_i) != src_mask_value && dst_predicate(dst_mask.get(dst_i));
+						}
+				);
+			});
+
+		} else if (channel == src_mask_channel && channel == dst_mask_channel) {
 			// Common path for blocky games
 			dst_buffer.read_write_action(
 					dst_box,

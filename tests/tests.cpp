@@ -208,6 +208,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_buffer_size_in_bytes_for_large_volume);
 	VOXEL_TEST(test_voxel_buffer_default_sdf_32bit);
 	VOXEL_TEST(test_voxel_buffer_paste_masked_dst_channel_order);
+	VOXEL_TEST(test_voxel_buffer_paste_masked_matches_reference);
+	VOXEL_BENCHMARK(bench_voxel_buffer_paste_masked);
 	VOXEL_TEST(test_voxel_tool_buffer_copy);
 	VOXEL_TEST(test_raycast_sdf);
 	VOXEL_TEST(test_raycast_blocky);
