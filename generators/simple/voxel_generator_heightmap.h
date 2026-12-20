@@ -6,6 +6,7 @@
 #include "../../storage/voxel_buffer_gd.h"
 #include "../../util/containers/span.h"
 #include "../../util/math/funcs.h"
+#include "../../util/math/interval.h"
 #include "../../util/math/vector3f.h"
 #include "../../util/math/vector3i.h"
 #include "../../util/thread/rw_lock.h"
@@ -42,8 +43,16 @@ protected:
 	godot::VoxelBuffer::ChannelId _b_get_channel() const;
 
 	// float height_func(x, y)
+	// `height_func_range` is the range of values `height_func` can return. It is used to skip blocks entirely above or
+	// below the ground, so it must not be narrower than the real range.
 	template <typename Height_F>
-	Result generate(VoxelBuffer &out_buffer, Height_F height_func, Vector3i p_origin, int lod) {
+	Result generate(
+			VoxelBuffer &out_buffer,
+			Height_F height_func,
+			Vector3i p_origin,
+			int lod,
+			const math::Interval height_func_range = math::Interval(0, 1)
+	) {
 		Parameters params;
 		{
 			RWLockRead rlock(_parameters_lock);
@@ -56,13 +65,18 @@ protected:
 		const Vector3i bs = out_buffer.get_size();
 		const bool use_sdf = channel == VoxelBuffer::CHANNEL_SDF;
 
-		if (origin.y > get_height_start() + get_height_range()) {
+		const float h0 = params.range.xform(height_func_range.min);
+		const float h1 = params.range.xform(height_func_range.max);
+		const float ground_min = math::min(h0, h1);
+		const float ground_max = math::max(h0, h1);
+
+		if (origin.y > ground_max) {
 			// The bottom of the block is above the highest ground can go (default is air)
 			Result result;
 			result.max_lod_hint = true;
 			return result;
 		}
-		if (origin.y + (bs.y << lod) < get_height_start()) {
+		if (origin.y + (bs.y << lod) < ground_min) {
 			// The top of the block is below the lowest ground can go
 			if (use_sdf) {
 				// Fill with a negative distance (matter). A raw 0 would be the isosurface, which is treated as outside.

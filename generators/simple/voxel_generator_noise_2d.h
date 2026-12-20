@@ -54,6 +54,8 @@ private:
 	struct Parameters {
 		Ref<Noise> noise;
 		Ref<Curve> curve;
+		// Range of values the curve can return, used by block early-outs
+		math::Interval curve_range = math::Interval(0, 1);
 	};
 
 	Parameters _parameters;

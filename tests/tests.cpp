@@ -161,6 +161,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_mesher_cubes);
 	VOXEL_TEST(test_voxel_mesher_cubes_palette_ignores_out_of_range_16bit_values);
 	VOXEL_TEST(test_generator_heightmap_deep_blocks_are_matter);
+	VOXEL_TEST(test_generator_noise_2d_curve_above_range);
 #ifdef VOXEL_ENABLE_VOX
 	VOXEL_TEST(test_vox_data_rejects_invalid_sizes);
 #endif

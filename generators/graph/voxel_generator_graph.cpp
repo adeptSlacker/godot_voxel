@@ -1428,12 +1428,71 @@ void VoxelGeneratorGraph::generate_series(
 		return;
 	}
 
+	if (positions_x.size() == 0) {
+		return;
+	}
+
 	// Evaluate with the same runtime `buffer_index` was taken from. Going through `generate_set` would use the current
 	// runtime, which may have been replaced by a recompilation in the meantime.
-	// TODO Optimization: `min_pos` and `max_pos` are not used for range analysis yet
-	generate_set_with_runtime(*runtime_ptr, positions_x, positions_y, positions_z);
 
-	const pg::Runtime::Buffer &buffer = get_tls_cache().state.get_buffer(buffer_index);
+	Cache &cache = get_tls_cache();
+	const pg::Runtime &runtime = runtime_ptr->runtime;
+
+	// Range analysis over the bounds of the positions. The bounds are computed here rather than taken from
+	// `min_pos`/`max_pos`, so a caller passing loose or wrong bounds can't make the result wrong.
+	math::Interval range_x = math::Interval::from_single_value(positions_x[0]);
+	math::Interval range_y = math::Interval::from_single_value(positions_y[0]);
+	math::Interval range_z = math::Interval::from_single_value(positions_z[0]);
+	for (unsigned int i = 1; i < positions_x.size(); ++i) {
+		range_x.add_point(positions_x[i]);
+		range_y.add_point(positions_y[i]);
+		range_z.add_point(positions_z[i]);
+	}
+
+	Span<float> in_sdf;
+	if (runtime_ptr->sdf_input_index != -1) {
+		// Support graphs having an SDF input, give it default values
+		cache.input_sdf_full_cache.resize(positions_x.size());
+		in_sdf = to_span(cache.input_sdf_full_cache);
+		in_sdf.fill(0.f);
+	}
+
+	runtime.prepare_state(cache.state, positions_x.size(), false);
+
+	{
+		QueryInputs<math::Interval> range_inputs(
+				*runtime_ptr, range_x, range_y, range_z, math::Interval::from_single_value(0.f)
+		);
+		runtime.analyze_range(cache.state, range_inputs.get());
+	}
+
+	const math::Interval output_range = cache.state.get_range(buffer_index);
+	if (output_range.is_single_value()) {
+		// Uniform over the whole area, no need to evaluate per position
+		out_values.fill(output_range.min);
+		return;
+	}
+
+	const int output_index =
+			channel == VoxelBuffer::CHANNEL_SDF ? runtime_ptr->sdf_output_index : runtime_ptr->type_output_index;
+	if (_use_optimized_execution_map) {
+		const unsigned int required_outputs[1] = { static_cast<unsigned int>(output_index) };
+		runtime.generate_optimized_execution_map(
+				cache.state, cache.optimized_execution_map, Span<const unsigned int>(required_outputs, 1), false
+		);
+	}
+
+	{
+		QueryInputs<Span<const float>> inputs(*runtime_ptr, positions_x, positions_y, positions_z, in_sdf);
+		runtime.generate_set(
+				cache.state,
+				inputs.get(),
+				false,
+				_use_optimized_execution_map ? &cache.optimized_execution_map : nullptr
+		);
+	}
+
+	const pg::Runtime::Buffer &buffer = cache.state.get_buffer(buffer_index);
 	memcpy(out_values.data(), buffer.data, sizeof(float) * out_values.size());
 }
 

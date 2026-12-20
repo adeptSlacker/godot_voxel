@@ -10,6 +10,23 @@
 
 namespace zylann::voxel {
 
+namespace {
+
+// Range of `sample_baked` over the whole domain. Between baked points it interpolates linearly, so the extremes are
+// baked points, which sit at evenly spaced positions across the domain.
+math::Interval get_baked_curve_range(Curve &curve) {
+	const math::Interval domain = zylann::godot::get_curve_domain(curve);
+	const int res = curve.get_bake_resolution();
+	math::Interval range = math::Interval::from_single_value(curve.sample_baked(domain.min));
+	for (int i = 1; i < res; ++i) {
+		const float x = domain.min + domain.length() * static_cast<float>(i) / static_cast<float>(res - 1);
+		range.add_point(curve.sample_baked(x));
+	}
+	return range;
+}
+
+} // namespace
+
 VoxelGeneratorNoise2D::VoxelGeneratorNoise2D() {}
 
 VoxelGeneratorNoise2D::~VoxelGeneratorNoise2D() {}
@@ -59,8 +76,10 @@ void VoxelGeneratorNoise2D::set_curve(Ref<Curve> curve) {
 		// The Curve resource is not thread-safe so we make a copy of it for use in threads
 		_parameters.curve = _curve->duplicate();
 		_parameters.curve->bake();
+		_parameters.curve_range = get_baked_curve_range(**_parameters.curve);
 	} else {
 		_parameters.curve.unref();
+		_parameters.curve_range = math::Interval(0, 1);
 	}
 }
 
@@ -82,7 +101,7 @@ VoxelGenerator::Result VoxelGeneratorNoise2D::generate_block(VoxelGenerator::Vox
 
 	VoxelBuffer &out_buffer = input.voxel_buffer;
 
-	if (_curve.is_null()) {
+	if (params.curve.is_null()) {
 		result = VoxelGeneratorHeightmap::generate(
 				out_buffer,
 				[&noise](int x, int z) { return 0.5 + 0.5 * noise.get_noise_2d(x, z); },
@@ -95,7 +114,8 @@ VoxelGenerator::Result VoxelGeneratorNoise2D::generate_block(VoxelGenerator::Vox
 				out_buffer,
 				[&noise, &curve](int x, int z) { return curve.sample_baked(0.5 + 0.5 * noise.get_noise_2d(x, z)); },
 				input.origin_in_voxels,
-				input.lod
+				input.lod,
+				params.curve_range
 		);
 	}
 
@@ -121,7 +141,7 @@ void VoxelGeneratorNoise2D::generate_series(
 	ERR_FAIL_COND(params.noise.is_null());
 	Noise &noise = **params.noise;
 
-	if (_curve.is_null()) {
+	if (params.curve.is_null()) {
 		generate_series_template(
 				[&noise](float x, float z) { //
 					return 0.5 + 0.5 * noise.get_noise_2d(x, z);
@@ -162,6 +182,7 @@ void VoxelGeneratorNoise2D::_on_curve_changed() {
 	RWLockWrite wlock(_parameters_lock);
 	_parameters.curve = _curve->duplicate();
 	_parameters.curve->bake();
+	_parameters.curve_range = get_baked_curve_range(**_parameters.curve);
 }
 
 void VoxelGeneratorNoise2D::_bind_methods() {
