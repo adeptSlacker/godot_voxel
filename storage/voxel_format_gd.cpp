@@ -10,6 +10,8 @@ namespace zylann::voxel::godot {
 
 void VoxelFormat::set_channel_depth(const VoxelBuffer::ChannelId channel_index, const VoxelBuffer::Depth depth) {
 	ZN_ASSERT_RETURN(channel_index >= 0 && channel_index < _internal.depths.size());
+	// Bound to scripts, so the depth can be any integer
+	ZN_ASSERT_RETURN(depth >= 0 && depth < VoxelBuffer::DEPTH_COUNT);
 
 	zylann::voxel::VoxelBuffer::Depth idepth = static_cast<zylann::voxel::VoxelBuffer::Depth>(depth);
 
