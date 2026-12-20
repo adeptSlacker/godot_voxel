@@ -95,7 +95,9 @@ uint64_t VoxelBuffer::get_default_sdf_raw_value(const Depth depth) {
 		case DEPTH_16_BIT:
 			return uint16_t(snorm_to_s16(1.f));
 		case DEPTH_32_BIT:
-			return constants::SDF_FAR_OUTSIDE;
+			// 32-bit SDF voxels store float bits, so the default must be the bits of the value, not the value
+			// converted to an integer.
+			return real_to_raw_voxel(constants::SDF_FAR_OUTSIDE, depth);
 		default:
 			ZN_PRINT_ERROR("Unsupported depth");
 			return 0;
@@ -1574,53 +1576,8 @@ void paste_src_masked_dst_predicate(
 ) {
 	const Box3i dst_box = Box3i(dst_base_pos, src_buffer.get_size()).clipped(dst_buffer.get_size());
 
-	for (const uint8_t channel : channels) {
-		if (channel == src_mask_channel && channel == dst_mask_channel) {
-			// Common path for blocky games
-			dst_buffer.read_write_action(
-					dst_box,
-					channel,
-					[&src_buffer, src_mask_value, dst_base_pos, channel, &dst_predicate](
-							const Vector3i pos, uint64_t dst_v
-					) {
-						const uint64_t src_v = src_buffer.get_voxel(pos - dst_base_pos, channel);
-						if (src_v == src_mask_value) {
-							return dst_v;
-						}
-						if (!dst_predicate(dst_v)) {
-							return dst_v;
-						}
-						return src_v;
-					}
-			);
-
-		} else {
-			dst_buffer.read_write_action(
-					dst_box,
-					channel,
-					[&src_buffer,
-					 src_mask_value,
-					 dst_base_pos,
-					 channel,
-					 src_mask_channel,
-					 &dst_buffer,
-					 &dst_predicate,
-					 dst_mask_channel](const Vector3i pos, uint64_t dst_v) {
-						const uint64_t src_mv = src_buffer.get_voxel(pos - dst_base_pos, src_mask_channel);
-						if (src_mv == src_mask_value) {
-							return dst_v;
-						}
-						const uint64_t dst_mv = dst_buffer.get_voxel(pos, dst_mask_channel);
-						if (!dst_predicate(dst_mv)) {
-							return dst_v;
-						}
-						const uint64_t src_v = src_buffer.get_voxel(pos - dst_base_pos, channel);
-						return src_v;
-					}
-			);
-		}
-	}
-
+	// The destination mask must be tested before anything overwrites it, so metadata is handled first, and the
+	// destination mask channel is pasted last whatever order the caller lists channels in.
 	if (with_metadata) {
 		dst_buffer.erase_voxel_metadata_if([&src_buffer,
 											src_mask_channel,
@@ -1667,6 +1624,65 @@ void paste_src_masked_dst_predicate(
 					}
 				}
 		);
+	}
+
+	const auto paste_channel = [&](const uint8_t channel) {
+		if (channel == src_mask_channel && channel == dst_mask_channel) {
+			// Common path for blocky games
+			dst_buffer.read_write_action(
+					dst_box,
+					channel,
+					[&src_buffer, src_mask_value, dst_base_pos, channel, &dst_predicate](
+							const Vector3i pos, uint64_t dst_v
+					) {
+						const uint64_t src_v = src_buffer.get_voxel(pos - dst_base_pos, channel);
+						if (src_v == src_mask_value) {
+							return dst_v;
+						}
+						if (!dst_predicate(dst_v)) {
+							return dst_v;
+						}
+						return src_v;
+					}
+			);
+
+		} else {
+			dst_buffer.read_write_action(
+					dst_box,
+					channel,
+					[&src_buffer,
+					 src_mask_value,
+					 dst_base_pos,
+					 channel,
+					 src_mask_channel,
+					 &dst_buffer,
+					 &dst_predicate,
+					 dst_mask_channel](const Vector3i pos, uint64_t dst_v) {
+						const uint64_t src_mv = src_buffer.get_voxel(pos - dst_base_pos, src_mask_channel);
+						if (src_mv == src_mask_value) {
+							return dst_v;
+						}
+						const uint64_t dst_mv = dst_buffer.get_voxel(pos, dst_mask_channel);
+						if (!dst_predicate(dst_mv)) {
+							return dst_v;
+						}
+						const uint64_t src_v = src_buffer.get_voxel(pos - dst_base_pos, channel);
+						return src_v;
+					}
+			);
+		}
+	};
+
+	bool paste_dst_mask_channel = false;
+	for (const uint8_t channel : channels) {
+		if (channel == dst_mask_channel) {
+			paste_dst_mask_channel = true;
+		} else {
+			paste_channel(channel);
+		}
+	}
+	if (paste_dst_mask_channel) {
+		paste_channel(dst_mask_channel);
 	}
 }
 

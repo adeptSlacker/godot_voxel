@@ -9,26 +9,47 @@ using namespace math;
 
 namespace {
 
-Interval fnl_single_cellular_value_2d(const fast_noise_lite::FastNoiseLite &fn, Interval x, Interval y) {
-	const float c0 = fn.GetNoise(x.min, y.min);
-	const float c1 = fn.GetNoise(x.max, y.min);
-	const float c2 = fn.GetNoise(x.min, y.max);
-	const float c3 = fn.GetNoise(x.max, y.max);
+// With Euclidean distances, cellular cells are Voronoi cells, which are convex. If every corner of a box lies in the
+// same cell, so does the whole box, and the cell value is uniform over it. Corners are sampled with the same seed and
+// on the same (already transformed) coordinates as the octave being analyzed. Manhattan and hybrid distances can
+// give non-convex cells, so the shortcut is not used for them.
+inline bool fnl_has_convex_cells(const fast_noise_lite::FastNoiseLite &fn) {
+	return fn.mCellularDistanceFunction == fast_noise_lite::FastNoiseLite::CellularDistanceFunction_Euclidean ||
+			fn.mCellularDistanceFunction == fast_noise_lite::FastNoiseLite::CellularDistanceFunction_EuclideanSq;
+}
+
+Interval fnl_single_cellular_value_2d(const fast_noise_lite::FastNoiseLite &fn, int seed, Interval x, Interval y) {
+	if (!fnl_has_convex_cells(fn)) {
+		return Interval{ -1, 1 };
+	}
+	const float c0 = fn.SingleCellular(seed, x.min, y.min);
+	const float c1 = fn.SingleCellular(seed, x.max, y.min);
+	const float c2 = fn.SingleCellular(seed, x.min, y.max);
+	const float c3 = fn.SingleCellular(seed, x.max, y.max);
 	if (c0 == c1 && c1 == c2 && c2 == c3) {
 		return Interval::from_single_value(c0);
 	}
 	return Interval{ -1, 1 };
 }
 
-Interval fnl_single_cellular_value_3d(const fast_noise_lite::FastNoiseLite &fn, Interval x, Interval y, Interval z) {
-	const float c0 = fn.GetNoise(x.min, y.min, z.min);
-	const float c1 = fn.GetNoise(x.max, y.min, z.min);
-	const float c2 = fn.GetNoise(x.min, y.max, z.min);
-	const float c3 = fn.GetNoise(x.max, y.max, z.min);
-	const float c4 = fn.GetNoise(x.max, y.max, z.max);
-	const float c5 = fn.GetNoise(x.max, y.max, z.max);
-	const float c6 = fn.GetNoise(x.max, y.max, z.max);
-	const float c7 = fn.GetNoise(x.max, y.max, z.max);
+Interval fnl_single_cellular_value_3d(
+		const fast_noise_lite::FastNoiseLite &fn,
+		int seed,
+		Interval x,
+		Interval y,
+		Interval z
+) {
+	if (!fnl_has_convex_cells(fn)) {
+		return Interval{ -1, 1 };
+	}
+	const float c0 = fn.SingleCellular(seed, x.min, y.min, z.min);
+	const float c1 = fn.SingleCellular(seed, x.max, y.min, z.min);
+	const float c2 = fn.SingleCellular(seed, x.min, y.max, z.min);
+	const float c3 = fn.SingleCellular(seed, x.max, y.max, z.min);
+	const float c4 = fn.SingleCellular(seed, x.min, y.min, z.max);
+	const float c5 = fn.SingleCellular(seed, x.max, y.min, z.max);
+	const float c6 = fn.SingleCellular(seed, x.min, y.max, z.max);
+	const float c7 = fn.SingleCellular(seed, x.max, y.max, z.max);
 	if (c0 == c1 && c1 == c2 && c2 == c3 && c3 == c4 && c4 == c5 && c5 == c6 && c6 == c7) {
 		return Interval::from_single_value(c0);
 	}
@@ -196,7 +217,7 @@ Interval fnl_single_opensimplex2_3d(
 	// According to OpenSimplex2 author, the 3D version is supposed to have a max derivative around 4.23718
 	// https://www.wolframalpha.com/input/?i=max+d%2Fdx+32.69428253173828125+*+x+*+%28%280.6-x%5E2%29%5E4%29+from+-0.6+to+0.6
 	// But empiric measures have shown it around 8. Discontinuities do exist in this noise though,
-	// which makes this measuring harder
+	// which makes this measuring harder. Use the measured bound: an underestimate makes range analysis unsound.
 	return get_noise_range_3d(
 			[&fn, seed](real_t x, real_t y, real_t z) { //
 				return fn.SingleOpenSimplex2(seed, x, y, z);
@@ -204,7 +225,7 @@ Interval fnl_single_opensimplex2_3d(
 			p_x,
 			p_y,
 			p_z,
-			4.23718f
+			8.f
 	);
 }
 
@@ -227,18 +248,18 @@ Interval fnl_single_opensimplex2s_3d(
 	);
 }
 
-Interval fnl_single_cellular_3d(const ZN_FastNoiseLite &noise, Interval x, Interval y, Interval z) {
+Interval fnl_single_cellular_3d(const ZN_FastNoiseLite &noise, int seed, Interval x, Interval y, Interval z) {
 	const fast_noise_lite::FastNoiseLite &fn = noise.get_noise_internal();
 	if (fn.mCellularReturnType == fast_noise_lite::FastNoiseLite::CellularReturnType_CellValue) {
-		return fnl_single_cellular_value_3d(fn, x, y, z);
+		return fnl_single_cellular_value_3d(fn, seed, x, y, z);
 	}
 	return get_fnl_cellular_range_3d(noise);
 }
 
-Interval fnl_single_cellular_2d(const ZN_FastNoiseLite &noise, Interval x, Interval y) {
+Interval fnl_single_cellular_2d(const ZN_FastNoiseLite &noise, int seed, Interval x, Interval y) {
 	const fast_noise_lite::FastNoiseLite &fn = noise.get_noise_internal();
 	if (fn.mCellularReturnType == fast_noise_lite::FastNoiseLite::CellularReturnType_CellValue) {
-		return fnl_single_cellular_value_2d(fn, x, y);
+		return fnl_single_cellular_value_2d(fn, seed, x, y);
 	}
 	return get_fnl_cellular_range_2d(noise);
 }
@@ -315,7 +336,7 @@ Interval fnl_gen_noise_single_2d(const ZN_FastNoiseLite &noise, const int seed, 
 			// return fnl_single_opensimplex2s_2d(fn, seed, x, y);
 			return { -1.0, 1.0 };
 		case fast_noise_lite::FastNoiseLite::NoiseType_Cellular:
-			return fnl_single_cellular_2d(noise, x, y);
+			return fnl_single_cellular_2d(noise, seed, x, y);
 		case fast_noise_lite::FastNoiseLite::NoiseType_Perlin:
 			// return fnl_single_perlin_2d(fn, seed, x, y);
 			return { -1.0, 1.0 };
@@ -340,7 +361,7 @@ Interval fnl_gen_noise_single_3d(const ZN_FastNoiseLite &noise, int seed, Interv
 		case fast_noise_lite::FastNoiseLite::NoiseType_OpenSimplex2S:
 			return fnl_single_opensimplex2s_3d(fn, seed, x, y, z);
 		case fast_noise_lite::FastNoiseLite::NoiseType_Cellular:
-			return fnl_single_cellular_3d(noise, x, y, z);
+			return fnl_single_cellular_3d(noise, seed, x, y, z);
 		case fast_noise_lite::FastNoiseLite::NoiseType_Perlin:
 			return fnl_single_perlin_3d(fn, seed, x, y, z);
 		case fast_noise_lite::FastNoiseLite::NoiseType_ValueCubic:

@@ -65,7 +65,8 @@ public:
 		}
 
 		// Destroy excess elements
-		for (; _size > new_size; --_size) {
+		while (_size > new_size) {
+			--_size;
 			std::destroy_at(std::launder(reinterpret_cast<T *>(&_items[_size])));
 		}
 	}
@@ -83,7 +84,8 @@ public:
 		}
 
 		// Destroy excess elements
-		for (; _size > new_size; --_size) {
+		while (_size > new_size) {
+			--_size;
 			std::destroy_at(std::launder(reinterpret_cast<T *>(&_items[_size])));
 		}
 	}

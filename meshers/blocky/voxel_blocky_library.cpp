@@ -77,6 +77,9 @@ void VoxelBlockyLibrary::bake() {
 	for (uint16_t model_index = 0; model_index < _voxel_models.size(); ++model_index) {
 		Ref<VoxelBlockyModel> config = _voxel_models[model_index];
 		blocky::BakedModel &baked_model = _baked_data.models[model_index];
+		// Start from a fresh model: `clear()` only resets part of it, and a rebake must not keep properties from the
+		// previous one
+		baked_model = blocky::BakedModel();
 
 		if (config.is_valid()) {
 			blocky::ModelBakingContext context{

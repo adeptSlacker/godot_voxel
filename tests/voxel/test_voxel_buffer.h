@@ -15,6 +15,9 @@ void test_voxel_buffer_issue769();
 void test_voxel_buffer_set_voxel_64bit();
 void test_voxel_buffer_downscale();
 void test_voxel_buffer_size_in_bytes_for_large_volume();
+void test_voxel_buffer_default_sdf_32bit();
+void test_voxel_buffer_paste_masked_dst_channel_order();
+void test_voxel_tool_buffer_copy();
 
 } // namespace zylann::voxel::tests
 

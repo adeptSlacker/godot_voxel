@@ -469,6 +469,8 @@ VoxelStreamRegionFiles::CachedRegion *VoxelStreamRegionFiles::open_region(
 
 	CachedRegion *cached_region = get_region_from_cache(region_pos, lod);
 	if (cached_region != nullptr) {
+		// Stamp on every use so the cache evicts the least recently used region
+		cached_region->last_opened = Time::get_singleton()->get_ticks_usec();
 		return cached_region;
 	}
 
@@ -556,8 +558,9 @@ void VoxelStreamRegionFiles::close_oldest_region() {
 	for (unsigned int i = 0; i < _region_cache.size(); ++i) {
 		const CachedRegion *r = _region_cache[i];
 		const uint64_t time = now - r->last_opened;
-		if (time >= oldest_time) {
+		if (oldest_index == -1 || time > oldest_time) {
 			oldest_index = i;
+			oldest_time = time;
 		}
 	}
 

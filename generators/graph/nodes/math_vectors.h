@@ -125,9 +125,11 @@ void register_math_vector_nodes(Span<NodeType> types) {
 				const float y = yb.data[i];
 				const float z = zb.data[i];
 				const float len = Math::sqrt(squared(x) + squared(y) + squared(z));
-				out_nx.data[i] = x / len;
-				out_ny.data[i] = y / len;
-				out_nz.data[i] = z / len;
+				// A zero vector normalizes to zero rather than NaN
+				const float inv_len = len > 0.f ? 1.f / len : 0.f;
+				out_nx.data[i] = x * inv_len;
+				out_ny.data[i] = y * inv_len;
+				out_nz.data[i] = z * inv_len;
 				out_len.data[i] = len;
 			}
 		};
@@ -137,9 +139,13 @@ void register_math_vector_nodes(Span<NodeType> types) {
 			const Interval y = ctx.get_input(1);
 			const Interval z = ctx.get_input(2);
 			const Interval len = get_length(x, y, z);
-			const Interval nx = x / len;
-			const Interval ny = y / len;
-			const Interval nz = z / len;
+			// Components of a unit vector (or of the zero vector) are always within [-1, 1]
+			const Interval unit(-1.f, 1.f);
+			const Interval lo = Interval::from_single_value(-1.f);
+			const Interval hi = Interval::from_single_value(1.f);
+			const Interval nx = len.min > 0.f ? clamp(x / len, lo, hi) : unit;
+			const Interval ny = len.min > 0.f ? clamp(y / len, lo, hi) : unit;
+			const Interval nz = len.min > 0.f ? clamp(z / len, lo, hi) : unit;
 			ctx.set_output(0, nx);
 			ctx.set_output(1, ny);
 			ctx.set_output(2, nz);
@@ -151,7 +157,7 @@ void register_math_vector_nodes(Span<NodeType> types) {
 					"vg_normalize",
 					"void vg_normalize(vec3 v, out float x, out float y, out float z, out float mag) {\n"
 					"    mag = length(v);\n"
-					"    v /= mag;\n"
+					"    v = mag > 0.0 ? v / mag : vec3(0.0);\n"
 					"    x = v.x;\n"
 					"    y = v.y;\n"
 					"    z = v.z;\n"

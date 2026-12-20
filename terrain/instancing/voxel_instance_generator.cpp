@@ -172,12 +172,14 @@ void snap_surface_points_from_generator_sdf(
 			// The instance is either buried, floating beyond the search distance, or spawned in a gap so small that
 			// samples were not precise enough to find it.
 			// Fallback to the smallest sample to approach it.
-			float min_sd = sd_samples[0];
+			// Compare absolute values on both sides, or a sample below the surface would never be replaced and the
+			// instance would be pushed the full search distance into the ground.
+			float min_abs_sd = Math::abs(sd_samples[0]);
 			unsigned int min_index = 0;
 			for (unsigned int j = 1; j < sd_samples.size(); ++j) {
-				const float sd = sd_samples[j];
-				if (Math::abs(sd) < min_sd) {
-					min_sd = sd;
+				const float abs_sd = Math::abs(sd_samples[j]);
+				if (abs_sd < min_abs_sd) {
+					min_abs_sd = abs_sd;
 					min_index = j;
 				}
 			}

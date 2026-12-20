@@ -282,4 +282,50 @@ void test_raycast_blocky_no_cache_graph() {
 	ZN_TEST_ASSERT(hit->position == Vector3i(10, floor_height - 1, 15));
 }
 
+void test_raycast_sdf_infinite_distance() {
+	// A ray that misses with an infinite or huge distance used to loop forever
+	VoxelData data;
+	data.set_bounds(Box3i::from_min_max(Vector3iUtil::create(-100), Vector3iUtil::create(100)));
+	{
+		Ref<VoxelRaycastResult> hit = raycast_sdf(data, Vector3(0.5, 0.5, 0.5), Vector3(0, 1, 0), Math::INF, 2, false);
+		ZN_TEST_ASSERT(hit.is_null());
+	}
+	{
+		Ref<VoxelRaycastResult> hit = raycast_sdf(data, Vector3(0.5, 0.5, 0.5), Vector3(1, 0, 0), 1e20f, 2, false);
+		ZN_TEST_ASSERT(hit.is_null());
+	}
+}
+
+void test_raycast_world_scaled() {
+	// Flat ground at y = 5 in local space, terrain scaled 2x
+	const float plane_height = 5.f;
+
+	VoxelData data;
+	data.set_bounds(Box3i::from_min_max(Vector3iUtil::create(-100), Vector3iUtil::create(100)));
+	{
+		std::shared_ptr<VoxelBuffer> vb_p = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_DEFAULT);
+		VoxelBuffer &vb = *vb_p;
+		vb.create(Vector3iUtil::create(1 << constants::DEFAULT_BLOCK_SIZE_PO2));
+		for (int rz = 0; rz < vb.get_size().z; ++rz) {
+			for (int rx = 0; rx < vb.get_size().x; ++rx) {
+				for (int ry = 0; ry < vb.get_size().y; ++ry) {
+					vb.set_voxel_f(float(ry) - plane_height, Vector3i(rx, ry, rz), VoxelBuffer::CHANNEL_SDF);
+				}
+			}
+		}
+		VoxelDataBlock block(vb_p, 0);
+		block.set_edited(true);
+		data.try_set_block(Vector3i(0, 0, 0), block);
+	}
+
+	const Transform3D to_world(Basis().scaled(Vector3(2, 2, 2)), Vector3());
+	// 2 local units above the ground, so 4 world units
+	const Vector3 origin_world(10, (plane_height + 2.f) * 2.f, 10);
+	Ref<VoxelRaycastResult> hit = raycast_generic_world(
+			data, Ref<VoxelMesher>(), to_world, origin_world, Vector3(0, -1, 0), 20.f, 0xffffffff, 5, false
+	);
+	ZN_TEST_ASSERT(hit.is_valid());
+	ZN_TEST_ASSERT(math::abs(hit->distance_along_ray - 4.f) < 0.05f);
+}
+
 } // namespace zylann::voxel::tests

@@ -20,6 +20,9 @@ public:
 	// True if this block is in the update list of `VoxelTerrain`, so multiple edits done before it processes will not
 	// add it multiple times
 	bool is_in_update_list = false;
+	// Version of the newest mesh result applied to this block. A second mesh task can start while the first runs,
+	// and the older result may arrive last.
+	uint32_t applied_mesh_request_version = 0;
 
 	// Will be true if the block has ever been processed by meshing (regardless of there being a mesh or not).
 	// This is needed to know if the area is loaded, in terms of collisions. If the game uses voxels directly for

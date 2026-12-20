@@ -1,7 +1,7 @@
 // Generated file
 
 // clang-format off
-const char *g_detail_modifier_shader_template_0 = 
+const char *g_detail_modifier_shader_template_0 =
 "#version 450\n"
 "\n"
 "// Takes a list of positions and evaluates a signed distance field in 4 locations around them.\n"
@@ -21,6 +21,7 @@ const char *g_detail_modifier_shader_template_0 =
 "layout (set = 0, binding = 1, std430) restrict readonly buffer DetailParams {\n"
 "	int tile_size_pixels;\n"
 "	float pixel_world_step;\n"
+"	int tile_count;\n"
 "} u_detail_params;\n"
 "\n"
 "layout (set = 0, binding = 2, std430) restrict readonly buffer InSDBuffer {\n"
@@ -44,7 +45,7 @@ const char *g_detail_modifier_shader_template_0 =
 // clang-format on
 
 // clang-format off
-const char *g_detail_modifier_shader_template_1 = 
+const char *g_detail_modifier_shader_template_1 =
 "\n"
 "float sd_smooth_union(float a, float b, float s) {\n"
 "	const float h = clamp(0.5 + 0.5 * (b - a) / s, 0.0, 1.0);\n"
@@ -60,6 +61,12 @@ const char *g_detail_modifier_shader_template_1 =
 "void main() {\n"
 "	const ivec2 pixel_pos_in_tile = ivec2(gl_GlobalInvocationID.xy);\n"
 "	const int tile_index = int(gl_GlobalInvocationID.z);\n"
+"\n"
+"	// The dispatch rounds sizes up to the work group size: skip invocations past the last tile or pixel\n"
+"	if (tile_index >= u_detail_params.tile_count || pixel_pos_in_tile.x >= u_detail_params.tile_size_pixels\n"
+"			|| pixel_pos_in_tile.y >= u_detail_params.tile_size_pixels) {\n"
+"		return;\n"
+"	}\n"
 "\n"
 "	const int index = pixel_pos_in_tile.x + pixel_pos_in_tile.y * u_detail_params.tile_size_pixels \n"
 "		+ tile_index * u_detail_params.tile_size_pixels * u_detail_params.tile_size_pixels;\n"
@@ -113,6 +120,5 @@ const char *g_detail_modifier_shader_template_1 =
 "	u_out_sd.values[sdi + 1] = sd1;\n"
 "	u_out_sd.values[sdi + 2] = sd2;\n"
 "	u_out_sd.values[sdi + 3] = sd3;\n"
-"}\n"
-"\n";
+"}\n";
 // clang-format on

@@ -122,6 +122,45 @@ Variant VoxelToolBuffer::get_voxel_metadata(const Vector3i pos) const {
 	return _buffer->get_voxel_metadata(pos);
 }
 
+void VoxelToolBuffer::copy(
+		const Vector3i pos,
+		VoxelBuffer &dst,
+		const uint8_t p_channels_mask,
+		const bool with_metadata
+) const {
+	ERR_FAIL_COND(_buffer.is_null());
+
+	const VoxelBuffer &src = _buffer->get_buffer();
+	const uint8_t channels_mask = (p_channels_mask == 0) ? (1 << get_channel()) : p_channels_mask;
+
+	// Part of the destination box that overlaps the source buffer, in source coordinates
+	const Box3i src_box = Box3i(pos, dst.get_size()).clipped(Box3i(Vector3i(), src.get_size()));
+
+	const SmallVector<uint8_t, VoxelBuffer::MAX_CHANNELS> channels = VoxelBuffer::mask_to_channels_list(channels_mask);
+
+	for (const uint8_t channel_index : channels) {
+		// Voxels outside the source buffer read as the channel's default, as they do with `get_voxel`
+		dst.clear_channel(
+				channel_index,
+				VoxelBuffer::get_default_raw_value(
+						VoxelBuffer::ChannelId(channel_index), dst.get_channel_depth(channel_index)
+				)
+		);
+		if (!Vector3iUtil::is_empty_size(src_box.size)) {
+			dst.copy_channel_from(
+					src, src_box.position, src_box.position + src_box.size, src_box.position - pos, channel_index
+			);
+		}
+	}
+
+	if (with_metadata) {
+		dst.clear_voxel_metadata();
+		if (!Vector3iUtil::is_empty_size(src_box.size)) {
+			dst.copy_voxel_metadata_in_area(src, src_box, src_box.position - pos);
+		}
+	}
+}
+
 void VoxelToolBuffer::paste(Vector3i p_pos, const VoxelBuffer &src, uint8_t channels_mask) {
 	ERR_FAIL_COND(_buffer.is_null());
 

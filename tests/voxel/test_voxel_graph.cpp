@@ -2863,4 +2863,140 @@ void test_voxel_graph_xz_caching() {
 	}
 }
 
+namespace {
+
+// Builds `out = f(x)` with a single node of the given type connected to X
+Ref<VoxelGraphFunction> make_single_node_function(VoxelGraphFunction::NodeTypeID type, uint32_t &out_node) {
+	Ref<VoxelGraphFunction> function;
+	function.instantiate();
+	const uint32_t n_x = function->create_node(VoxelGraphFunction::NODE_INPUT_X, Vector2());
+	out_node = function->create_node(type, Vector2());
+	const uint32_t n_out_sd = function->create_node(VoxelGraphFunction::NODE_OUTPUT_SDF, Vector2());
+	function->add_connection(n_x, 0, out_node, 0);
+	function->add_connection(out_node, 0, n_out_sd, 0);
+	return function;
+}
+
+float execute_single_input(VoxelGraphFunction &function, float x) {
+	// The graph only uses X, so it has a single input
+	float in_x = x;
+	float out = 0.f;
+	Span<const float> inputs[1] = { Span<const float>(&in_x, 1) };
+	Span<float> outputs = Span<float>(&out, 1);
+	function.execute(Span<const Span<const float>>(inputs, 1), Span<Span<float>>(&outputs, 1));
+	return out;
+}
+
+} // namespace
+
+void test_voxel_graph_powi() {
+	for (int power = 0; power <= 5; ++power) {
+		uint32_t n_powi;
+		Ref<VoxelGraphFunction> function = make_single_node_function(VoxelGraphFunction::NODE_POWI, n_powi);
+		function->set_node_param(n_powi, 0, power);
+		function->auto_pick_inputs_and_outputs();
+		const CompilationResult result = function->compile(false);
+		ZN_TEST_ASSERT(result.success);
+		const float v = execute_single_input(**function, 2.f);
+		ZN_TEST_ASSERT(Math::is_equal_approx(v, Math::pow(2.f, float(power))));
+	}
+}
+
+void test_voxel_graph_normalize_zero() {
+	Ref<VoxelGraphFunction> function;
+	function.instantiate();
+	const uint32_t n_x = function->create_node(VoxelGraphFunction::NODE_INPUT_X, Vector2());
+	const uint32_t n_norm = function->create_node(VoxelGraphFunction::NODE_NORMALIZE_3D, Vector2());
+	const uint32_t n_out_sd = function->create_node(VoxelGraphFunction::NODE_OUTPUT_SDF, Vector2());
+	// Normalize (x, 0, 0)
+	function->add_connection(n_x, 0, n_norm, 0);
+	function->set_node_default_input(n_norm, 1, 0.f);
+	function->set_node_default_input(n_norm, 2, 0.f);
+	function->set_node_default_inputs_autoconnect(n_norm, false);
+	function->add_connection(n_norm, 0, n_out_sd, 0);
+	function->auto_pick_inputs_and_outputs();
+	const CompilationResult result = function->compile(false);
+	ZN_TEST_ASSERT(result.success);
+
+	ZN_TEST_ASSERT(Math::is_equal_approx(execute_single_input(**function, 3.f), 1.f));
+	ZN_TEST_ASSERT(Math::is_equal_approx(execute_single_input(**function, -2.f), -1.f));
+	const float zero = execute_single_input(**function, 0.f);
+	ZN_TEST_ASSERT(!Math::is_nan(zero));
+	ZN_TEST_ASSERT(zero == 0.f);
+}
+
+void test_interval_clamp() {
+	using namespace math;
+	// Single-value bounds
+	{
+		const Interval r =
+				clamp(Interval(-5.f, 5.f), Interval::from_single_value(-1.f), Interval::from_single_value(2.f));
+		ZN_TEST_ASSERT(r.min == -1.f && r.max == 2.f);
+	}
+	// Variable bounds: the result must contain every possible output
+	{
+		const Interval x(0.f, 10.f);
+		const Interval lo(1.f, 2.f);
+		const Interval hi(5.f, 8.f);
+		const Interval r = clamp(x, lo, hi);
+		// Sample and check containment
+		for (float xv = x.min; xv <= x.max; xv += 0.5f) {
+			for (float lov = lo.min; lov <= lo.max; lov += 0.25f) {
+				for (float hiv = hi.min; hiv <= hi.max; hiv += 0.5f) {
+					const float v = math::clamp(xv, lov, hiv);
+					ZN_TEST_ASSERT(r.contains(v));
+				}
+			}
+		}
+		// Used to return a single value here
+		ZN_TEST_ASSERT(!r.is_single_value());
+	}
+	// Crossing bounds
+	{
+		const Interval x(0.f, 10.f);
+		const Interval lo(3.f, 6.f);
+		const Interval hi(2.f, 7.f);
+		const Interval r = clamp(x, lo, hi);
+		for (float xv = x.min; xv <= x.max; xv += 0.5f) {
+			for (float lov = lo.min; lov <= lo.max; lov += 0.5f) {
+				for (float hiv = hi.min; hiv <= hi.max; hiv += 0.5f) {
+					ZN_TEST_ASSERT(r.contains(math::clamp(xv, lov, hiv)));
+				}
+			}
+		}
+	}
+}
+
+void test_voxel_graph_duplicate_subgraph_connections() {
+	Ref<VoxelGraphFunction> function;
+	function.instantiate();
+	const uint32_t n_x = function->create_node(VoxelGraphFunction::NODE_INPUT_X, Vector2());
+	const uint32_t n_y = function->create_node(VoxelGraphFunction::NODE_INPUT_Y, Vector2());
+	const uint32_t n_add = function->create_node(VoxelGraphFunction::NODE_ADD, Vector2());
+	function->add_connection(n_x, 0, n_add, 0);
+	function->add_connection(n_y, 0, n_add, 1);
+
+	Ref<VoxelGraphFunction> dst;
+	dst.instantiate();
+	const uint32_t src_ids[] = { n_x, n_y, n_add };
+	function->duplicate_subgraph(Span<const uint32_t>(src_ids, 3), Span<const uint32_t>(), **dst, Vector2());
+
+	StdVector<ProgramGraph::Connection> connections;
+	dst->get_connections(connections);
+	ZN_TEST_ASSERT(connections.size() == 2);
+	bool found_port0 = false;
+	bool found_port1 = false;
+	for (const ProgramGraph::Connection &con : connections) {
+		const VoxelGraphFunction::NodeTypeID src_type = dst->get_node_type_id(con.src.node_id);
+		if (con.dst.port_index == 0) {
+			ZN_TEST_ASSERT(src_type == VoxelGraphFunction::NODE_INPUT_X);
+			found_port0 = true;
+		} else if (con.dst.port_index == 1) {
+			ZN_TEST_ASSERT(src_type == VoxelGraphFunction::NODE_INPUT_Y);
+			found_port1 = true;
+		}
+	}
+	ZN_TEST_ASSERT(found_port0 && found_port1);
+}
+
 } // namespace zylann::voxel::tests

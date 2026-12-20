@@ -5,6 +5,7 @@ namespace zylann::tests {
 
 void test_int32_to_string_base10();
 void test_string_base10_to_int32();
+void test_std_string_text_writer_char();
 
 } // namespace zylann::tests
 

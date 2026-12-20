@@ -1,6 +1,9 @@
 #include "test_simple_generators.h"
+#include "../../generators/simple/voxel_generator_noise_2d.h"
 #include "../../generators/simple/voxel_generator_waves.h"
 #include "../../storage/voxel_buffer.h"
+#include "../../util/godot/classes/curve.h"
+#include "../../util/godot/classes/fast_noise_lite.h"
 #include "../../util/testing/test_macros.h"
 
 namespace zylann::voxel::tests {
@@ -25,6 +28,35 @@ void test_generator_heightmap_deep_blocks_are_matter() {
 			}
 		}
 	}
+}
+
+void test_generator_noise_2d_curve_above_range() {
+	// A curve returning values above 1 raises the ground above `height_start + height_range`. Blocks there must not be
+	// skipped as air.
+	Ref<Curve> curve;
+	curve.instantiate();
+	curve->set_max_value(5.f);
+	curve->add_point(Vector2(0.f, 3.f));
+	curve->add_point(Vector2(1.f, 3.f));
+
+	Ref<FastNoiseLite> noise;
+	noise.instantiate();
+
+	Ref<VoxelGeneratorNoise2D> generator;
+	generator.instantiate();
+	generator->set_channel(VoxelBuffer::CHANNEL_SDF);
+	generator->set_height_start(0.f);
+	generator->set_height_range(10.f);
+	generator->set_noise(noise);
+	generator->set_curve(curve);
+
+	// Ground is at 3 * 10 = 30. This block spans 16 to 32.
+	VoxelBuffer buffer(VoxelBuffer::ALLOCATOR_DEFAULT);
+	buffer.create(16, 16, 16);
+	generator->generate_block(VoxelGenerator::VoxelQueryData{ buffer, Vector3i(0, 16, 0), 0 });
+
+	ZN_TEST_ASSERT(buffer.get_voxel_f(8, 0, 8, VoxelBuffer::CHANNEL_SDF) < 0.f);
+	ZN_TEST_ASSERT(buffer.get_voxel_f(8, 15, 8, VoxelBuffer::CHANNEL_SDF) > 0.f);
 }
 
 } // namespace zylann::voxel::tests

@@ -460,8 +460,9 @@ Ref<VoxelRaycastResult> raycast_generic_world(
 	);
 
 	if (res.is_valid()) {
-		const float max_distance_world_sq = ray_origin_world.distance_squared_to(ray_end_world);
-		const float to_world_scale = max_distance_world_sq / max_distance_local_sq;
+		// Ratio of lengths, not squared lengths, or a terrain scaled 2x would report 4x the distance
+		const float max_distance_world_actual = ray_origin_world.distance_to(ray_end_world);
+		const float to_world_scale = max_distance_world_actual / max_distance_local;
 
 		res->distance_along_ray = res->distance_along_ray * to_world_scale;
 

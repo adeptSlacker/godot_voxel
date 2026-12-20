@@ -81,11 +81,21 @@ void VoxelInstanceLibrary::remove_item(int p_id) {
 }
 
 void VoxelInstanceLibrary::clear() {
-	for_each_item([this](int id, const VoxelInstanceLibraryItem &item) {
+	for_each_item([this](int id, VoxelInstanceLibraryItem &item) {
+		// Items are shared resources and can outlive the library, so they must stop calling it
+		item.remove_listener(this, id);
 		notify_listeners(id, IInstanceLibraryItemListener::CHANGE_REMOVED);
 	});
 
 	_items.clear();
+
+	{
+		// Workers must not go on generating layers that no longer exist
+		MutexLock mlock(_packed_items.mutex);
+		for (PackedItems::Lod &lod : _packed_items.lods) {
+			lod.items.clear();
+		}
+	}
 
 	// notify_property_list_changed();
 }
@@ -273,9 +283,11 @@ void VoxelInstanceLibrary::set_item(int id, Ref<VoxelInstanceLibraryItem> item) 
 			it->second = item;
 
 			item->add_listener(this, id);
-			notify_listeners(id, IInstanceLibraryItemListener::CHANGE_ADDED);
 
-			// TODO Update packed item?
+			// Workers must use the new item's generator, at its LOD
+			update_packed_items();
+
+			notify_listeners(id, IInstanceLibraryItemListener::CHANGE_ADDED);
 		}
 	}
 }

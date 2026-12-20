@@ -60,6 +60,8 @@ public:
 	uint8_t blocks_count = 0;
 	// If true, a rendering mesh resource will be created if possible.
 	bool require_visual = true;
+	// Passed back with the result, see `BlockMeshOutput::request_version`
+	uint32_t request_version = 0;
 	// If true, a collision mesh is required if possible
 	bool collision_hint = false;
 	// If true, the mesh will be used in a context with LOD, which might require a few extra things in the way it is

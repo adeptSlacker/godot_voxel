@@ -39,7 +39,7 @@ def update_classes_xml(custom_godot_path, godot_repo_root, verbose=False):
         print("Found Godot at: %s" % godot_executable)
     
     # Dump XML files from Godot
-    args = [str(godot_executable), ' --doctool ', str(godot_repo_root)]
+    args = [str(godot_executable), '--doctool', str(godot_repo_root)]
     if verbose:
         print("Running: ", args)
     result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -47,6 +47,11 @@ def update_classes_xml(custom_godot_path, godot_repo_root, verbose=False):
     if verbose:
         print(result.stdout)
         print("Disregard Godot's errors about files unless they are about Voxel*.")
+    if result.returncode != 0:
+        if not verbose:
+            print(result.stdout)
+        print("Godot --doctool failed with exit code", result.returncode)
+        sys.exit(result.returncode)
 
 
 def find_godot(bindir): # bindir: Path

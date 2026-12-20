@@ -148,6 +148,11 @@ struct VoxelLodTerrainUpdateData {
 		bool visual_active;
 		bool collision_active;
 
+		// Version of the newest mesh result applied to this block. Two mesh tasks for one block can run at the same
+		// time (an edit while the previous mesh is still in progress), and the older result may arrive last.
+		// Written and read by the main thread only.
+		uint32_t applied_mesh_request_version = 0;
+
 		// Tells whether the first meshing was done since this block was added.
 		// Written by the main thread only, when it receives mesh updates or when it unloads resources.
 		// Read by threaded update to decide when to subdivide LODs.
@@ -383,6 +388,15 @@ struct VoxelLodTerrainUpdateData {
 		// Areas where generated stuff has changed. Similar to an edit, but non-destructive.
 		StdVector<Box3i> changed_generated_areas;
 		BinaryMutex changed_generated_areas_mutex;
+
+		// Mesh blocks whose mesh result was dropped or could not be applied on the main thread. Their state was put
+		// back to "need update", and the update task schedules them again.
+		StdVector<BlockLocation> mesh_blocks_to_reschedule;
+		BinaryMutex mesh_blocks_to_reschedule_mutex;
+
+		// Incremented for each mesh request sent by the update task, see
+		// `MeshBlockState::applied_mesh_request_version`. Only accessed by the update task.
+		uint32_t mesh_request_version_counter = 0;
 
 		Stats stats;
 	};

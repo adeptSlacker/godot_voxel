@@ -133,8 +133,6 @@ void VoxelBlockyTypeAttributeCombinationSelector::update_attribute_editors() {
 
 		// Add new
 
-		editor_index = _attribute_editors.size();
-
 		AttributeEditor ed;
 		ed.name = attrib->get_attribute_name();
 		ed.value = attrib->get_default_value();
@@ -168,7 +166,7 @@ void VoxelBlockyTypeAttributeCombinationSelector::update_attribute_editors() {
 		ed.selector->connect(
 				"item_selected",
 				callable_mp(this, &VoxelBlockyTypeAttributeCombinationSelector::_on_attribute_editor_value_selected)
-						.bind(editor_index)
+						.bind(ed.name)
 		);
 
 		// Make a copy so we can detect changes later. It should be cheap as attributes are small resources.
@@ -197,8 +195,11 @@ void VoxelBlockyTypeAttributeCombinationSelector::_on_type_changed() {
 
 void VoxelBlockyTypeAttributeCombinationSelector::_on_attribute_editor_value_selected(
 		int value_index,
-		int editor_index
+		StringName attrib_name
 ) {
+	// Bound by name, because indices shift when an earlier editor is removed
+	unsigned int editor_index;
+	ZN_ASSERT_RETURN(get_attribute_editor_index(attrib_name, editor_index));
 	AttributeEditor &ed = _attribute_editors[editor_index];
 	ed.value = ed.selector->get_item_id(value_index);
 	emit_signal(SIGNAL_COMBINATION_CHANGED);

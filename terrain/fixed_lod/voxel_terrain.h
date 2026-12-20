@@ -332,6 +332,8 @@ private:
 	// Block meshes that should be updated on the next process call.
 	// The order in that list does not matter.
 	StdVector<Vector3i> _blocks_pending_update;
+	// Incremented for each mesh request, so results that arrive out of order can be dropped
+	uint32_t _mesh_request_version_counter = 0;
 	// Blocks that should be saved on the next process call.
 	// The order in that list does not matter.
 	StdVector<VoxelData::BlockToSave> _blocks_to_save;

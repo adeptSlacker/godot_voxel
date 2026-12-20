@@ -830,4 +830,98 @@ void test_voxel_buffer_size_in_bytes_for_large_volume() {
 	ZN_TEST_ASSERT(size == size_t(2048) * 2048 * 2048);
 }
 
+void test_voxel_buffer_default_sdf_32bit() {
+	// A cleared 32-bit SDF channel must read as far outside, like 8-bit and 16-bit ones
+	const VoxelBuffer::Depth depths[] = { VoxelBuffer::DEPTH_8_BIT,
+										  VoxelBuffer::DEPTH_16_BIT,
+										  VoxelBuffer::DEPTH_32_BIT };
+	for (const VoxelBuffer::Depth depth : depths) {
+		VoxelBuffer vb(VoxelBuffer::ALLOCATOR_DEFAULT);
+		vb.set_channel_depth(VoxelBuffer::CHANNEL_SDF, depth);
+		vb.create(Vector3i(4, 4, 4));
+		const float sd = vb.get_voxel_f(Vector3i(1, 2, 3), VoxelBuffer::CHANNEL_SDF);
+		ZN_TEST_ASSERT(sd > 0.5f);
+		if (depth == VoxelBuffer::DEPTH_32_BIT) {
+			ZN_TEST_ASSERT(sd == constants::SDF_FAR_OUTSIDE);
+		}
+	}
+}
+
+void test_voxel_buffer_paste_masked_dst_channel_order() {
+	// The destination mask must be tested before it gets overwritten, whatever order channels are listed in
+	const Vector3i size(4, 1, 1);
+	const uint8_t type_channel = VoxelBuffer::CHANNEL_TYPE;
+	const uint8_t color_channel = VoxelBuffer::CHANNEL_COLOR;
+
+	VoxelBuffer src(VoxelBuffer::ALLOCATOR_DEFAULT);
+	src.create(size);
+	src.fill(5, type_channel);
+	src.fill(7, color_channel);
+
+	const uint8_t orders[2][2] = { { type_channel, color_channel }, { color_channel, type_channel } };
+
+	for (unsigned int order_index = 0; order_index < 2; ++order_index) {
+		VoxelBuffer dst(VoxelBuffer::ALLOCATOR_DEFAULT);
+		dst.create(size);
+		// Only voxels 1 and 3 are writable (type 0)
+		dst.set_voxel(1, Vector3i(0, 0, 0), type_channel);
+		dst.set_voxel(0, Vector3i(1, 0, 0), type_channel);
+		dst.set_voxel(1, Vector3i(2, 0, 0), type_channel);
+		dst.set_voxel(0, Vector3i(3, 0, 0), type_channel);
+
+		paste_src_masked_dst_writable_value(
+				Span<const uint8_t>(orders[order_index], 2),
+				src,
+				type_channel,
+				0,
+				dst,
+				Vector3i(),
+				type_channel,
+				0,
+				false
+		);
+
+		for (int x = 0; x < size.x; ++x) {
+			const bool writable = (x == 1 || x == 3);
+			ZN_TEST_ASSERT(dst.get_voxel(Vector3i(x, 0, 0), type_channel) == (writable ? 5 : 1));
+			ZN_TEST_ASSERT(dst.get_voxel(Vector3i(x, 0, 0), color_channel) == (writable ? 7 : 0));
+		}
+	}
+}
+
+void test_voxel_tool_buffer_copy() {
+	Ref<godot::VoxelBuffer> gd_buffer;
+	gd_buffer.instantiate();
+	gd_buffer->create(8, 8, 8);
+	VoxelBuffer &vb = gd_buffer->get_buffer();
+	vb.fill_f(-1.f, VoxelBuffer::CHANNEL_SDF);
+	vb.set_voxel_f(0.5f, Vector3i(2, 3, 4), VoxelBuffer::CHANNEL_SDF);
+
+	// SDF is quantized, so compare against what the source buffer returns rather than the exact values written
+	const float matter_sd = vb.get_voxel_f(Vector3i(0, 0, 0), VoxelBuffer::CHANNEL_SDF);
+	const float marked_sd = vb.get_voxel_f(Vector3i(2, 3, 4), VoxelBuffer::CHANNEL_SDF);
+	ZN_TEST_ASSERT(marked_sd > 0.f && matter_sd < 0.f);
+
+	Ref<VoxelToolBuffer> tool;
+	tool = memnew(VoxelToolBuffer(gd_buffer));
+	tool->set_channel(VoxelBuffer::CHANNEL_SDF);
+
+	// Copy a box that sticks out of the buffer
+	VoxelBuffer dst(VoxelBuffer::ALLOCATOR_DEFAULT);
+	dst.create(Vector3i(4, 4, 4));
+	tool->copy(Vector3i(1, 2, 3), dst, 1 << VoxelBuffer::CHANNEL_SDF, false);
+	ZN_TEST_ASSERT(dst.get_voxel_f(Vector3i(1, 1, 1), VoxelBuffer::CHANNEL_SDF) == marked_sd);
+	ZN_TEST_ASSERT(dst.get_voxel_f(Vector3i(0, 0, 0), VoxelBuffer::CHANNEL_SDF) == matter_sd);
+
+	tool->copy(Vector3i(6, 6, 6), dst, 1 << VoxelBuffer::CHANNEL_SDF, false);
+	ZN_TEST_ASSERT(dst.get_voxel_f(Vector3i(1, 1, 1), VoxelBuffer::CHANNEL_SDF) == matter_sd);
+	// Outside the source buffer: default value (far outside)
+	ZN_TEST_ASSERT(dst.get_voxel_f(Vector3i(3, 3, 3), VoxelBuffer::CHANNEL_SDF) > marked_sd);
+
+	// Smoothing used to copy nothing and paste an empty buffer over the area
+	tool->smooth_sphere(Vector3(4, 4, 4), 2.f, 1);
+	ZN_TEST_ASSERT(vb.get_voxel_f(Vector3i(4, 4, 4), VoxelBuffer::CHANNEL_SDF) < 0.f);
+	ZN_TEST_ASSERT(vb.get_voxel_f(Vector3i(5, 4, 4), VoxelBuffer::CHANNEL_SDF) < 0.f);
+}
+
 } // namespace zylann::voxel::tests

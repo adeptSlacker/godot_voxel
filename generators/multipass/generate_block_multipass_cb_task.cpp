@@ -88,6 +88,12 @@ void GenerateBlockMultipassCBTask::run(zylann::ThreadedTaskContext &ctx) {
 
 		if (column->subpass_index != final_subpass_index) {
 			// The block isn't finished
+
+			// We only hold a read lock on the column, so another block task of the same column can be here at the
+			// same time. The pending task fields below are changed by both, so serialize them. Column tasks change
+			// them under a write lock, which excludes us already.
+			MutexLock mlock(map.mutex);
+
 			if (_stage == 1) {
 				// We came back here after having scheduled subtasks, means they had to cancel.
 				// Drop

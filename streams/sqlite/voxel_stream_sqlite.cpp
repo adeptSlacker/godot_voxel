@@ -733,10 +733,14 @@ bool VoxelStreamSQLite::copy_blocks_to_other_sqlite_stream(Ref<VoxelStreamSQLite
 	ZN_ASSERT_RETURN_V(dst_stream->get_database_path() != get_database_path(), false);
 
 	ZN_ASSERT_RETURN_V_MSG(
-			dst_stream->get_block_size_po2() != get_block_size_po2(),
+			dst_stream->get_block_size_po2() == get_block_size_po2(),
 			false,
 			"Copying between streams of different block sizes is not supported"
 	);
+
+	// Blocks still in either cache must not be missed or later overwrite what we copy
+	ZN_ASSERT_RETURN_V(flush_cache(), false);
+	ZN_ASSERT_RETURN_V(dst_stream->flush_cache(), false);
 
 	sqlite::Connection *src_con = get_connection().connection;
 	ZN_ASSERT_RETURN_V(src_con != nullptr, false);
@@ -747,6 +751,10 @@ bool VoxelStreamSQLite::copy_blocks_to_other_sqlite_stream(Ref<VoxelStreamSQLite
 
 	struct Context {
 		sqlite::Connection *dst_con;
+		Box3i dst_range;
+		// Keys are added to the destination's key cache only once the copy is committed
+		StdVector<BlockLocation> copied_locations;
+		bool success = true;
 
 		static void save(
 				void *cb_data,
@@ -755,19 +763,58 @@ bool VoxelStreamSQLite::copy_blocks_to_other_sqlite_stream(Ref<VoxelStreamSQLite
 				Span<const uint8_t> instances_data
 		) {
 			Context *ctx = static_cast<Context *>(cb_data);
-			ctx->dst_con->save_block(location, voxel_data, sqlite::Connection::VOXELS);
-			ctx->dst_con->save_block(location, instances_data, sqlite::Connection::INSTANCES);
+			if (!ctx->success) {
+				return;
+			}
+			// A destination with a smaller coordinate range would silently mask bits and collide keys
+			if (!ctx->dst_range.contains(location.position)) {
+				ZN_PRINT_ERROR(
+						format("Block {} is outside the coordinate range of the destination stream", location.position)
+				);
+				ctx->success = false;
+				return;
+			}
+			if (!ctx->dst_con->save_block(location, voxel_data, sqlite::Connection::VOXELS) ||
+				!ctx->dst_con->save_block(location, instances_data, sqlite::Connection::INSTANCES)) {
+				ctx->success = false;
+				return;
+			}
+			ctx->copied_locations.push_back(location);
 		}
 	};
 
 	Context context;
 	context.dst_con = dst_stream->get_connection().connection;
 	ZN_ASSERT_RETURN_V(context.dst_con != nullptr, false);
-	const ScopeRecycle dst_con_scope(dst_stream.ptr(), context.dst_con);
+	ScopeRecycle dst_con_scope(dst_stream.ptr(), context.dst_con);
+	context.dst_range = BlockLocation::get_coordinate_range(context.dst_con->get_meta().coordinate_format);
 
-	const bool success = src_con->load_all_blocks(&context, Context::save);
+	// One transaction for the whole copy, instead of one commit (and fsync) per row
+	if (!context.dst_con->begin_transaction()) {
+		dst_con_scope.broken = !recover_after_failed_transaction(*context.dst_con);
+		return false;
+	}
 
-	return success;
+	const bool load_success = src_con->load_all_blocks(&context, Context::save);
+
+	if (!load_success || !context.success) {
+		// Roll back what was copied
+		dst_con_scope.broken = !recover_after_failed_transaction(*context.dst_con);
+		return false;
+	}
+
+	if (!context.dst_con->end_transaction()) {
+		dst_con_scope.broken = !recover_after_failed_transaction(*context.dst_con);
+		return false;
+	}
+
+	if (dst_stream->is_key_cache_enabled()) {
+		for (const BlockLocation &loc : context.copied_locations) {
+			dst_stream->_block_keys_cache.add(loc.position, loc.lod);
+		}
+	}
+
+	return true;
 }
 
 void VoxelStreamSQLite::_bind_methods() {

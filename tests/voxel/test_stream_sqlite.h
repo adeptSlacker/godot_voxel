@@ -8,6 +8,7 @@ void test_voxel_stream_sqlite_coordinate_format();
 void test_voxel_stream_sqlite_key_string_csd_encoding();
 void test_voxel_stream_sqlite_key_blob80_encoding();
 void test_voxel_stream_sqlite_transaction_recovery();
+void test_voxel_stream_sqlite_copy_blocks();
 
 } // namespace zylann::voxel::tests
 
