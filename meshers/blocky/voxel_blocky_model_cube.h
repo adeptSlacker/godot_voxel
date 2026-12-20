@@ -14,9 +14,7 @@ public:
 
 	static Cube::Side name_to_side(const String &s);
 
-	Vector2i get_tile(VoxelBlockyModel::Side side) const {
-		return _tiles[side];
-	}
+	Vector2i get_tile(VoxelBlockyModel::Side side) const;
 
 	void set_tile(VoxelBlockyModel::Side side, Vector2i pos);
 
