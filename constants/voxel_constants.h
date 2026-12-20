@@ -12,6 +12,9 @@ static const float MAXIMUM_LOD_DISTANCE = 128.f;
 // Refined nodes only exist around edits, so they can afford a split distance that keeps voxels near one pixel.
 // 352 is about 2 pixels at 1080p with a 75 degree vertical field of view.
 static const float DEFAULT_REFINEMENT_LOD_DISTANCE = 352.f;
+// Detail normalmap tile resolution of refined mesh blocks. At the default refinement LOD distance, their voxels cover
+// 2 to 4 pixels, so 4 texels per voxel give about one texel per pixel.
+static const uint8_t DEFAULT_REFINEMENT_NORMALMAP_TILE_RESOLUTION = 4;
 static const float MAXIMUM_REFINEMENT_LOD_DISTANCE = 1024.f;
 
 static const unsigned int MIN_BLOCK_SIZE = 16;

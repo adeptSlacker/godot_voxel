@@ -10,6 +10,7 @@
 #include "../../util/dstack.h"
 #include "../../util/godot/classes/engine.h"
 #include "../../util/math/conv.h"
+#include "../../util/math/vector3.h"
 #include "../../util/profiling.h"
 #include "../../util/profiling_clock.h"
 #include "../../util/string/format.h"
@@ -357,7 +358,7 @@ void send_mesh_requests(
 			task->require_visual = mesh_to_update.require_visual;
 			task->collision_hint = settings.collision_enabled;
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
-			task->detail_texture_settings = settings.detail_texture_settings;
+			task->detail_texture_settings = settings.get_detail_texture_settings_for_lod(lod_index);
 			task->detail_texture_generator_override = settings.detail_texture_generator_override;
 			task->detail_texture_generator_override_begin_lod_index =
 					settings.detail_texture_generator_override_begin_lod_index;
@@ -368,8 +369,7 @@ void send_mesh_requests(
 
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 			// Don't update a detail texture if one update is already processing
-			if (settings.detail_texture_settings.enabled &&
-				lod_index >= settings.detail_texture_settings.begin_lod_index &&
+			if (settings.is_detail_texture_enabled_for_lod(lod_index) &&
 				mesh_block.detail_texture_state != VoxelLodTerrainUpdateData::DETAIL_TEXTURE_PENDING) {
 				mesh_block.detail_texture_state = VoxelLodTerrainUpdateData::DETAIL_TEXTURE_PENDING;
 				task->require_detail_texture = true;
@@ -643,12 +643,103 @@ void process_mesh_blocks_to_reschedule(VoxelLodTerrainUpdateData::State &state, 
 	state.mesh_blocks_to_reschedule.clear();
 }
 
+// Distance from a viewer, in LOD 0 voxels, beyond which an edited LOD 0 mesh block cannot make any node split or any
+// refined mesh show up. Nodes of LOD L <= R (the refinement LOD) split within `refinement_lod_distance * 2^L` of their
+// center, and clipbox streaming views refined blocks within boxes of that half-size, whose corners are up to sqrt(3)
+// times further. The graded mask adds a halo of one block per LOD, which is less than 2 nodes of LOD R, and a node
+// center is less than one node away from the blocks it covers.
+float get_refinement_influence_distance(const VoxelLodTerrainUpdateData::Settings &settings, unsigned int lod_count) {
+	const unsigned int refinement_lod = math::min(static_cast<unsigned int>(settings.refinement_lod), lod_count - 1);
+	const float mesh_block_size = static_cast<float>(1 << settings.mesh_block_size_po2);
+	return static_cast<float>(1 << refinement_lod) * (2.f * settings.refinement_lod_distance + 4.f * mesh_block_size);
+}
+
+// In streaming mode, removes edited blocks that are too far from every viewer to refine anything, and whose data is no
+// longer loaded. They are added back when their data loads again, so the set stays proportional to what viewers can
+// see rather than to everything visited during the session. Returns true if blocks were removed.
+bool prune_far_edited_blocks(
+		VoxelLodTerrainUpdateData::RefinementState &rs,
+		const VoxelLodTerrainUpdateData::Settings &settings,
+		const VoxelData &data,
+		Span<const Vector3> viewer_positions,
+		const int data_to_mesh_shift
+) {
+	if (!data.is_streaming_enabled() || viewer_positions.size() == 0 || rs.edited_lod0_mesh_blocks.size() == 0) {
+		return false;
+	}
+
+	const unsigned int lod_count = data.get_lod_count();
+	const unsigned int refinement_lod = math::min(static_cast<unsigned int>(settings.refinement_lod), lod_count - 1);
+	const int node_size_po2 = settings.mesh_block_size_po2 + refinement_lod;
+
+	// Only check again when viewers move to another node of the refinement LOD, the set is usually much larger than
+	// what changes between updates
+	static thread_local StdVector<Vector3i> tls_viewer_node_positions;
+	tls_viewer_node_positions.clear();
+	for (const Vector3 pos : viewer_positions) {
+		tls_viewer_node_positions.push_back(math::floor_to_int(pos) >> node_size_po2);
+	}
+	if (tls_viewer_node_positions == rs.prune_viewer_node_positions) {
+		return false;
+	}
+	rs.prune_viewer_node_positions = tls_viewer_node_positions;
+
+	ZN_PROFILE_SCOPE();
+
+	const float influence_distance_sq = math::squared(get_refinement_influence_distance(settings, lod_count));
+	const int mesh_block_size = 1 << settings.mesh_block_size_po2;
+
+	static thread_local StdUnorderedSet<Vector3i> tls_far_blocks;
+	tls_far_blocks.clear();
+	for (const Vector3i bpos : rs.edited_lod0_mesh_blocks) {
+		const Vector3 box_min(bpos * mesh_block_size);
+		const Vector3 box_max(box_min + Vector3(mesh_block_size, mesh_block_size, mesh_block_size));
+		bool far = true;
+		for (const Vector3 viewer_pos : viewer_positions) {
+			const Vector3 closest = math::clamp(viewer_pos, box_min, box_max);
+			if (closest.distance_squared_to(viewer_pos) < influence_distance_sq) {
+				far = false;
+				break;
+			}
+		}
+		if (far) {
+			tls_far_blocks.insert(bpos);
+		}
+	}
+
+	if (tls_far_blocks.size() == 0) {
+		return false;
+	}
+
+	// Blocks whose edited data is still loaded stay: they would not be added back, since they don't load again.
+	bool far_blocks_still_loaded = false;
+	data.for_each_block_at_lod_r(
+			[data_to_mesh_shift, &far_blocks_still_loaded](const Vector3i &bpos, const VoxelDataBlock &block) {
+				if (block.is_edited() && tls_far_blocks.erase(bpos >> data_to_mesh_shift) > 0) {
+					far_blocks_still_loaded = true;
+				}
+			},
+			0
+	);
+	if (far_blocks_still_loaded) {
+		// Their data usually unloads shortly after viewers leave, check again on the next update
+		rs.prune_viewer_node_positions.clear();
+	}
+
+	for (const Vector3i bpos : tls_far_blocks) {
+		rs.edited_lod0_mesh_blocks.erase(bpos);
+	}
+
+	return tls_far_blocks.size() > 0;
+}
+
 // Rebuilds the set of nodes allowed to split below the refinement LOD, from edited LOD 0 blocks.
 // Returns true if the mask was rebuilt.
 bool update_refinement_mask(
 		VoxelLodTerrainUpdateData::RefinementState &rs,
 		const VoxelLodTerrainUpdateData::Settings &settings,
-		const VoxelData &data
+		const VoxelData &data,
+		Span<const Vector3> viewer_positions
 ) {
 	const unsigned int lod_count = data.get_lod_count();
 
@@ -662,6 +753,7 @@ bool update_refinement_mask(
 
 	if (!settings.is_refinement_enabled()) {
 		rs.edited_lod0_mesh_blocks.clear();
+		rs.prune_viewer_node_positions.clear();
 		if (rs.mask.get_lod_count() != 0) {
 			rs.mask.clear();
 			++rs.mask_version;
@@ -702,6 +794,10 @@ bool update_refinement_mask(
 		if (rs.edited_lod0_mesh_blocks.insert(bpos >> data_to_mesh_shift).second) {
 			changed = true;
 		}
+	}
+
+	if (prune_far_edited_blocks(rs, settings, data, viewer_positions, data_to_mesh_shift)) {
+		changed = true;
 	}
 
 	if (!changed) {
@@ -1069,9 +1165,19 @@ void VoxelLodTerrainUpdateTask::run(ThreadedTaskContext &ctx) {
 	process_changed_generated_areas(state, settings, lod_count);
 	process_mesh_blocks_to_reschedule(state, lod_count);
 
-	if (update_refinement_mask(state.refinement, settings, data)) {
+	static thread_local StdVector<Vector3> tls_viewer_positions;
+	tls_viewer_positions.clear();
+	{
+		const Transform3D world_to_local_transform = _volume_transform.affine_inverse();
+		for (const std::pair<ViewerID, VoxelEngine::Viewer> &viewer : update_data.viewers) {
+			tls_viewer_positions.push_back(world_to_local_transform.xform(viewer.second.world_position));
+		}
+	}
+
+	if (update_refinement_mask(state.refinement, settings, data, to_span(tls_viewer_positions))) {
 		state.octree_streaming.force_update_octrees_next_update = true;
 	}
+	state.stats.refinement_edited_blocks = state.refinement.edited_lod0_mesh_blocks.size();
 
 	static thread_local StdVector<VoxelData::BlockToSave> tls_data_blocks_to_save;
 	static thread_local StdVector<VoxelLodTerrainUpdateData::BlockToLoad> tls_data_blocks_to_load;

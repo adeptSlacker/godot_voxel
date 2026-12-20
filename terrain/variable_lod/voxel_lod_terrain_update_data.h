@@ -10,6 +10,7 @@
 #include "../../util/containers/std_vector.h"
 #include "../../util/errors.h"
 #include "../../util/math/funcs.h"
+#include "../../util/ref_count.h"
 #include "../../util/safe_ref_count.h"
 #include "../../util/tasks/cancellation_token.h"
 #include "../voxel_mesh_map.h"
@@ -94,12 +95,42 @@ struct VoxelLodTerrainUpdateData {
 		unsigned int mesh_block_size_po2 = 4;
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 		DetailRenderingSettings detail_texture_settings;
+		// Tile resolution of detail textures on mesh blocks below `refinement_lod`. 0 uses the same rule as other
+		// LODs.
+		uint8_t refinement_detail_texture_tile_resolution = constants::DEFAULT_REFINEMENT_NORMALMAP_TILE_RESOLUTION;
 #endif
 		Ref<VoxelGenerator> detail_texture_generator_override;
 
 		inline bool is_refinement_enabled() const {
 			return refinement_lod > 0;
 		}
+
+#ifdef VOXEL_ENABLE_SMOOTH_MESHING
+		// Detail texture settings for mesh blocks of `lod_index`. Refined blocks (below `refinement_lod`) only exist
+		// where edits are, and split at `refinement_lod_distance`, so their voxels cover about the same number of
+		// pixels whatever their LOD. They get detail textures of a fixed resolution, even below `begin_lod_index`,
+		// which shades the octave finer than geometry stops at.
+		inline DetailRenderingSettings get_detail_texture_settings_for_lod(unsigned int lod_index) const {
+			DetailRenderingSettings s = detail_texture_settings;
+			if (lod_index < refinement_lod && refinement_detail_texture_tile_resolution > 0) {
+				s.begin_lod_index = 0;
+				s.tile_resolution_min = refinement_detail_texture_tile_resolution;
+				s.tile_resolution_max = refinement_detail_texture_tile_resolution;
+			}
+			return s;
+		}
+
+		inline bool is_detail_texture_enabled_for_lod(unsigned int lod_index) const {
+			return detail_texture_settings.enabled &&
+					lod_index >= get_detail_texture_settings_for_lod(lod_index).begin_lod_index;
+		}
+
+		inline unsigned int get_detail_texture_tile_resolution(unsigned int lod_index) const {
+			return get_detail_texture_tile_resolution_for_lod(
+					get_detail_texture_settings_for_lod(lod_index), lod_index
+			);
+		}
+#endif
 
 		// Largest distance under which octree nodes may split. Blocks within it must stay loaded.
 		inline float get_octree_split_distance() const {
@@ -264,6 +295,8 @@ struct VoxelLodTerrainUpdateData {
 		uint32_t time_io_requests = 0;
 		uint32_t time_mesh_requests = 0;
 		uint32_t time_total = 0;
+		// Size of `RefinementState::edited_lod0_mesh_blocks`
+		uint32_t refinement_edited_blocks = 0;
 	};
 
 	struct OctreeItem {
@@ -327,8 +360,13 @@ struct VoxelLodTerrainUpdateData {
 		// Nodes allowed to split below `Settings::refinement_lod`, built from edited LOD 0 blocks.
 		RefinementMask mask;
 		// Mesh block positions of LOD 0 known to contain edited voxels. Grows with edits and with edited blocks loaded
-		// from the stream, so the mask also covers edits that are only loaded when viewers come close.
+		// from the stream, so the mask also covers edits that are only loaded when viewers come close. In streaming
+		// mode, blocks too far from every viewer to refine anything are removed once their data is unloaded, and are
+		// added back when it loads again.
 		StdUnorderedSet<Vector3i> edited_lod0_mesh_blocks;
+		// Positions of viewers when far edited blocks were last removed, in nodes of the refinement LOD. Removal only
+		// runs again when one of them changes.
+		StdVector<Vector3i> prune_viewer_node_positions;
 		// LOD 0 data blocks that were edited or loaded from the stream since the last update. Written by the main
 		// thread and the update task.
 		StdVector<Vector3i> new_edited_lod0_data_blocks;

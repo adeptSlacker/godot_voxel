@@ -183,10 +183,11 @@
 					"dropped_block_loads": int,
 					"dropped_block_meshs": int,
 					"updated_blocks": int,
-					"blocked_lods": int
+					"blocked_lods": int,
+					"refinement_edited_blocks": int
 				}
 				[/codeblock]
-				Times are in microseconds.
+				Times are in microseconds. [code]refinement_edited_blocks[/code] is how many LOD 0 mesh blocks with edited voxels [member refinement_lod] currently refines around.
 			</description>
 		</method>
 		<method name="is_area_meshed" qualifiers="const">
@@ -322,6 +323,9 @@
 		<member name="normalmap_octahedral_encoding_enabled" type="bool" setter="set_octahedral_normal_encoding" getter="get_octahedral_normal_encoding" default="false">
 			Enables octahedral compression of normalmaps, which reduces memory usage caused by distant normalmaps by about 33%, with some impact on visual quality. Your shader may be modified accordingly to decode them.
 		</member>
+		<member name="normalmap_refined_tile_resolution" type="int" setter="set_normalmap_refined_tile_resolution" getter="get_normalmap_refined_tile_resolution" default="4">
+			Tile resolution of normalmaps on mesh blocks below [member refinement_lod], which only exist where voxels were edited. These blocks get normalmaps even below [member normalmap_begin_lod_index], so the detail finer than where geometry stops is shaded rather than lost. Refined blocks split at [member refinement_lod_distance], so their voxels cover about the same number of pixels at every LOD, and one resolution fits all of them: about twice the pixels a voxel covers at the split distance (the default 4 matches the default [member refinement_lod_distance]). Set to 0 to use [member normalmap_begin_lod_index], [member normalmap_tile_resolution_min] and [member normalmap_tile_resolution_max] like other LODs.
+		</member>
 		<member name="normalmap_tile_resolution_max" type="int" setter="set_normalmap_tile_resolution_max" getter="get_normalmap_tile_resolution_max" default="8">
 			Maximum resolution of tiles in distant normalmaps.
 		</member>
@@ -335,6 +339,7 @@
 		<member name="refinement_lod" type="int" setter="set_refinement_lod" getter="get_refinement_lod" default="0">
 			When greater than 0, nodes of this LOD and finer only subdivide where voxels were edited. Unedited terrain stops at this LOD, while edited areas keep refining down to LOD 0, up to [member refinement_lod_distance]. Refinement is graded so neighbor blocks never differ by more than one LOD, which keeps transition meshes free of cracks.
 			This allows to make LOD 0 much smaller than the voxels of unedited terrain (for example by scaling the node down and adding LODs), and only pay for that detail where players edited. Works with both values of [member streaming_system], with or without [member full_load_mode_enabled]. With [constant STREAMING_SYSTEM_CLIPBOX], LODs below this one only have meshes within [member refinement_lod_distance] of viewers (and within the area this LOD covers), and only where the refinement allows them. Without [member full_load_mode_enabled], voxel data near viewers loads as it would without refinement, so edits can be made there as usual, and edits further away are refined once their blocks load from the stream. Further away, only the data of refined blocks is loaded.
+			Without [member full_load_mode_enabled], edited blocks too far from every viewer to be refined are forgotten once their data unloads, and are refined again when it loads back, so the cost of refinement doesn't grow with the area visited during a session.
 		</member>
 		<member name="refinement_lod_distance" type="float" setter="set_refinement_lod_distance" getter="get_refinement_lod_distance" default="352.0">
 			Split distance used for nodes that subdivide because of edits, see [member refinement_lod]. It can be larger than [member lod_distance] because only edited areas pay for it. See [method get_lod_distance_for_pixel_error] to derive it from a pixel budget; the default is about 2 pixels at 1080p with a 75 degree field of view.
