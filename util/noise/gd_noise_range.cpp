@@ -1,4 +1,6 @@
 #include "gd_noise_range.h"
+#include "../godot/classes/fast_noise_lite.h"
+#include "../godot/classes/noise.h"
 
 namespace zylann {
 
@@ -6,14 +8,31 @@ namespace zylann {
 // the internal instance of FastNoiseLite, and the official library does not expose some internals either.
 // Maybe we could create a temporary instance of our own version and piggyback on it?
 
-math::Interval get_range_2d(const Noise &noise, math::Interval x, math::Interval y) {
+namespace {
+
+math::Interval get_range(const Noise &noise) {
 	// TODO Implement Godot's Noise range analysis
+	const FastNoiseLite *fnl = Object::cast_to<FastNoiseLite>(&noise);
+	if (fnl == nullptr) {
+		// Other implementations (NoiseTexture-backed, scripts, extensions...) can output anything
+		return get_unknown_noise_range();
+	}
+	if (fnl->get_noise_type() == FastNoiseLite::TYPE_CELLULAR &&
+		fnl->get_cellular_return_type() != FastNoiseLite::RETURN_CELL_VALUE) {
+		// Cellular distances are not bounded to [-1, 1]
+		return get_unknown_noise_range();
+	}
 	return { -1.f, 1.f };
 }
 
+} // namespace
+
+math::Interval get_range_2d(const Noise &noise, math::Interval x, math::Interval y) {
+	return get_range(noise);
+}
+
 math::Interval get_range_3d(const Noise &noise, math::Interval x, math::Interval y, math::Interval z) {
-	// TODO Implement Godot's Noise range analysis
-	return { -1.f, 1.f };
+	return get_range(noise);
 }
 
 } // namespace zylann

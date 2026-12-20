@@ -33,6 +33,7 @@ layout (set = 0, binding = 4, std430) restrict readonly buffer Params {
 	float max_deviation_cosine;
 	// sin(max_deviation_angle)
 	float max_deviation_sine;
+	int tile_count;
 } u_params;
 
 layout (set = 0, binding = 5, rgba8ui) writeonly uniform uimage2D u_target_image;
@@ -81,6 +82,12 @@ vec3 rotate_vec3_cs(const vec3 v, const vec3 axis, float cosine, float sine) {
 void main() {
 	const ivec2 pixel_pos_in_tile = ivec2(gl_GlobalInvocationID.xy);
 	const int tile_index = int(gl_GlobalInvocationID.z);
+
+	// The dispatch rounds sizes up to the work group size: skip invocations past the last tile or pixel
+	if (tile_index >= u_params.tile_count || pixel_pos_in_tile.x >= u_params.tile_size_pixels
+			|| pixel_pos_in_tile.y >= u_params.tile_size_pixels) {
+		return;
+	}
 
 	const int index = pixel_pos_in_tile.x + pixel_pos_in_tile.y * u_params.tile_size_pixels 
 		+ tile_index * u_params.tile_size_pixels * u_params.tile_size_pixels;

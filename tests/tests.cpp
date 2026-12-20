@@ -228,6 +228,10 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_graph_set_default_input_by_name);
 	VOXEL_TEST(test_voxel_graph_get_io_indices);
 	VOXEL_TEST(test_voxel_graph_xz_caching);
+	VOXEL_TEST(test_voxel_graph_powi);
+	VOXEL_TEST(test_voxel_graph_normalize_zero);
+	VOXEL_TEST(test_interval_clamp);
+	VOXEL_TEST(test_voxel_graph_duplicate_subgraph_connections);
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 	VOXEL_TEST(test_refinement_mask_grading);
 	VOXEL_TEST(test_refinement_mask_empty);

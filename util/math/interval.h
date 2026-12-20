@@ -237,19 +237,24 @@ inline IntervalT<T> abs(const IntervalT<T> &i) {
 
 template <typename T>
 inline IntervalT<T> clamp(const IntervalT<T> &i, const IntervalT<T> &p_min, const IntervalT<T> &p_max) {
-	if (p_min.is_single_value() && p_max.is_single_value()) {
-		return { clamp(i.min, p_min.min, p_max.min), clamp(i.max, p_min.min, p_max.min) };
+	if (p_min.max <= p_max.min) {
+		// The lower bound can never exceed the upper bound, so clamp is `min(max(x, lo), hi)`, which is
+		// non-decreasing in all three arguments
+		return IntervalT<T>(
+				min(max(i.min, p_min.min), p_max.min), //
+				min(max(i.max, p_min.max), p_max.max)
+		);
 	}
-	if (i.min >= p_min.max && i.max <= p_max.min) {
-		return i;
+	// The bounds may cross. The result is then `lo`, `hi`, or `x` when `lo <= x <= hi`, so it is within the union of
+	// both bound ranges and of the part of `i` between the lowest lower bound and the highest upper bound.
+	IntervalT<T> res = p_min;
+	res.add_interval(p_max);
+	const T xmin = max(i.min, p_min.min);
+	const T xmax = min(i.max, p_max.max);
+	if (xmin <= xmax) {
+		res.add_interval(IntervalT<T>(xmin, xmax));
 	}
-	if (i.min >= p_max.max) {
-		return IntervalT<T>::from_single_value(p_max.max);
-	}
-	if (i.max <= p_min.min) {
-		return IntervalT<T>::from_single_value(p_min.min);
-	}
-	return IntervalT<T>(p_min.min, p_max.max);
+	return res;
 }
 
 template <typename T>

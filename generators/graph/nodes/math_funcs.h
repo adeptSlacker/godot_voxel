@@ -138,7 +138,7 @@ void register_math_func_nodes(Span<NodeType> types) {
 			ctx.require_lib_code(
 					"stepify",
 					"float vg_stepify(float value, float step) {\n"
-					"	return floor(p_value / step + 0.5f) * step;\n"
+					"	return floor(value / step + 0.5f) * step;\n"
 					"}\n"
 			);
 			ctx.add_format(
@@ -525,9 +525,10 @@ void register_math_func_nodes(Span<NodeType> types) {
 					break;
 				default:
 					for (unsigned int i = 0; i < out.size; ++i) {
-						float v = x.data[i];
+						const float b = x.data[i];
+						float v = b;
 						for (unsigned int p = 1; p < power; ++p) {
-							v *= v;
+							v *= b;
 						}
 						out.data[i] = v;
 					}

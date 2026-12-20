@@ -84,6 +84,8 @@ private:
 	static PackedStringArray serialize_id_map_to_string_array(const StdVector<VoxelID> &id_map);
 
 	static bool parse_voxel_id(const String &str, VoxelID &out_id);
+	// Tells if every name in the ID can be saved and parsed back
+	static bool is_valid_id_name(const VoxelID &id);
 
 	int get_model_index(const VoxelID queried_id) const;
 

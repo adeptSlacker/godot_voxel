@@ -2,6 +2,7 @@
 #include "../../util/containers/fixed_array.h"
 #include "../../util/io/std_string_text_writer.h"
 #include "../../util/string/conv.h"
+#include "../../util/testing/test_macros.h"
 
 namespace zylann::tests {
 

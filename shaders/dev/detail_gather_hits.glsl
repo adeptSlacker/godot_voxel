@@ -43,6 +43,7 @@ layout (set = 0, binding = 4, std430) restrict readonly buffer Params {
 	// How big is a pixel of the atlas in world space
 	float pixel_world_step;
 	int tile_size_pixels;
+	int tile_count;
 } u_params;
 
 layout (set = 0, binding = 5, std430) restrict writeonly buffer HitBuffer {
@@ -103,6 +104,13 @@ int ray_intersects_triangle(vec3 p_from, vec3 p_dir, vec3 p_v0, vec3 p_v1, vec3 
 
 void main() {
 	const int tile_index = int(gl_GlobalInvocationID.z);
+	const ivec2 pixel_pos_in_tile = ivec2(gl_GlobalInvocationID.xy);
+
+	// The dispatch rounds sizes up to the work group size: skip invocations past the last tile or pixel
+	if (tile_index >= u_params.tile_count || pixel_pos_in_tile.x >= u_params.tile_size_pixels
+			|| pixel_pos_in_tile.y >= u_params.tile_size_pixels) {
+		return;
+	}
 
 	const ivec2 tile_data = u_tile_data.data[tile_index];
 	const int tri_count = (tile_data.y >> 4) & 0x7;
@@ -110,8 +118,6 @@ void main() {
 	if (tri_count == 0) {
 		return;
 	}
-
-	const ivec2 pixel_pos_in_tile = ivec2(gl_GlobalInvocationID.xy);
 
 	const int tri_info_begin = tile_data.y >> 8;
 	const int projection = tile_data.y & 0x3;

@@ -393,10 +393,26 @@ void MeshBlockTask::gather_voxels_gpu(zylann::ThreadedTaskContext &ctx) {
 	Ref<VoxelGenerator> generator = meshing_dependency->generator;
 	ERR_FAIL_COND(generator.is_null());
 
-	VoxelGenerator::VoxelQueryData generator_query{ _voxels, origin_in_voxels, lod_index };
-	if (generator->generate_broad_block(generator_query)) {
-		_stage = 2;
-		return;
+	{
+		// The broad test fills its whole buffer, so it must not run on `_voxels`, which already holds the blocks
+		// copied from the map (possibly edited). If the area is uniform, only the missing boxes take that value.
+		VoxelBuffer broad_voxels(VoxelBuffer::ALLOCATOR_POOL);
+		broad_voxels.copy_format(_voxels);
+		broad_voxels.create(_voxels.get_size());
+		VoxelGenerator::VoxelQueryData generator_query{ broad_voxels, origin_in_voxels, lod_index };
+		if (generator->generate_broad_block(generator_query)) {
+			const SmallVector<uint8_t, VoxelBuffer::MAX_CHANNELS> channels =
+					VoxelBuffer::mask_to_channels_list(mesher->get_used_channels_mask());
+			for (const Box3i &box : boxes_to_generate) {
+				for (const uint8_t channel_index : channels) {
+					_voxels.copy_channel_from(
+							broad_voxels, box.position, box.position + box.size, box.position, channel_index
+					);
+				}
+			}
+			_stage = 2;
+			return;
+		}
 	}
 
 	std::shared_ptr<ComputeShader> generator_shader = generator->get_block_rendering_shader();

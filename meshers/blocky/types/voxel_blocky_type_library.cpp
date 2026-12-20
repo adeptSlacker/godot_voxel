@@ -470,139 +470,117 @@ public:
 	enum Result { TOKEN, END, UNEXPECTED_TOKEN };
 
 	Result get(VoxelIDToken &out_token) {
-		struct CharToken {
-			const char32_t character;
-			VoxelIDToken::Type type;
-		};
-		static const CharToken s_char_tokens[] = {
-			{ '[', VoxelIDToken::OPEN_BRACKET }, //
-			{ ']', VoxelIDToken::CLOSE_BRACKET }, //
-			{ ',', VoxelIDToken::COMMA }, //
-			{ '=', VoxelIDToken::EQUALS }, //
-			{ 0, VoxelIDToken::INVALID } //
-		};
+		if (_position >= _str.size()) {
+			return END;
+		}
 
-		while (_position < _str.size()) {
-			const char32_t c = _str[_position];
+		const char32_t c = _str[_position];
 
-			{
-				const CharToken *ct = s_char_tokens;
-				while (ct->character != 0) {
-					if (ct->character == c) {
-						VoxelIDToken token;
-						token.type = ct->type;
-						token.position = _position;
-						token.size = 1;
-						++_position;
-						out_token = token;
-						return TOKEN;
-					}
-					++ct;
-				}
-			}
+		const VoxelIDToken::Type char_token_type = get_char_token_type(c);
+		if (char_token_type != VoxelIDToken::INVALID) {
+			VoxelIDToken token;
+			token.type = char_token_type;
+			token.position = _position;
+			token.size = 1;
+			++_position;
+			out_token = token;
+			return TOKEN;
+		}
 
-			Span<const char32_t> substr = _str.sub(_position);
-			if (is_keyword(substr, "true")) {
-				out_token.type = VoxelIDToken::BOOLEAN;
-				out_token.position = _position;
-				out_token.size = 4;
-				out_token.boolean_value = true;
-				return TOKEN;
-			}
-			if (is_keyword(substr, "false")) {
-				out_token.type = VoxelIDToken::BOOLEAN;
-				out_token.position = _position;
-				out_token.size = 5;
-				out_token.boolean_value = false;
-				return TOKEN;
-			}
-
-			if (is_name_starter(c)) {
-				out_token = get_name();
-				return TOKEN;
-			}
-
-			if (is_digit(c)) {
-				out_token = get_integer();
-				return TOKEN;
-			}
-
+		if (!is_word_char(c)) {
 			return UNEXPECTED_TOKEN;
 		}
 
-		return END;
+		// Names can contain any character other than separators and whitespace, so that every name the library can
+		// save also loads back. A word made only of digits is an integer, `true` and `false` are booleans.
+		const unsigned int begin_pos = _position;
+		bool all_digits = true;
+		uint32_t n = 0;
+		while (_position < _str.size()) {
+			const char32_t wc = _str[_position];
+			if (!is_word_char(wc)) {
+				break;
+			}
+			if (is_digit(wc)) {
+				n = n * 10 + (wc - '0');
+			} else {
+				all_digits = false;
+			}
+			++_position;
+		}
+
+		VoxelIDToken token;
+		token.position = begin_pos;
+		token.size = _position - begin_pos;
+		const Span<const char32_t> word = _str.sub(begin_pos, token.size);
+
+		if (all_digits) {
+			token.type = VoxelIDToken::INTEGER;
+			token.integer_value = n;
+		} else if (equals(word, "true")) {
+			token.type = VoxelIDToken::BOOLEAN;
+			token.boolean_value = true;
+		} else if (equals(word, "false")) {
+			token.type = VoxelIDToken::BOOLEAN;
+			token.boolean_value = false;
+		} else {
+			token.type = VoxelIDToken::NAME;
+		}
+
+		out_token = token;
+		return TOKEN;
+	}
+
+	// Tells if a name is saved in a way that parses back as the same name
+	static bool is_valid_name(const String &name) {
+		if (name.length() == 0) {
+			return false;
+		}
+		bool all_digits = true;
+		for (int i = 0; i < name.length(); ++i) {
+			const char32_t c = name[i];
+			if (!is_word_char(c)) {
+				return false;
+			}
+			if (!is_digit(c)) {
+				all_digits = false;
+			}
+		}
+		return !all_digits && name != "true" && name != "false";
 	}
 
 private:
-	static inline bool is_name_starter(char c) {
-		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+	static VoxelIDToken::Type get_char_token_type(char32_t c) {
+		switch (c) {
+			case '[':
+				return VoxelIDToken::OPEN_BRACKET;
+			case ']':
+				return VoxelIDToken::CLOSE_BRACKET;
+			case ',':
+				return VoxelIDToken::COMMA;
+			case '=':
+				return VoxelIDToken::EQUALS;
+			default:
+				return VoxelIDToken::INVALID;
+		}
 	}
 
-	static inline bool is_digit(char c) {
+	static inline bool is_digit(char32_t c) {
 		return (c >= '0' && c <= '9');
 	}
 
-	static inline bool is_name_char(char c) {
-		return is_name_starter(c) ||
-				is_digit(c)
-				// Special addition so names can contain a namespace
-				|| c == ':';
+	static inline bool is_word_char(char32_t c) {
+		return get_char_token_type(c) == VoxelIDToken::INVALID && c > ' ' && c != 0x7f;
 	}
 
-	static inline bool is_keyword(Span<const char32_t> str, const char *keyword) {
+	static bool equals(Span<const char32_t> str, const char *keyword) {
 		unsigned int i = 0;
-		while (keyword[i] != '\0') {
-			// Keywords are all ASCII, but our input text might not be
-			if (str[i] != char32_t(keyword[i])) {
+		for (; keyword[i] != '\0'; ++i) {
+			if (i >= str.size() || str[i] != char32_t(keyword[i])) {
 				return false;
 			}
-			++i;
 		}
-		if (i == str.size()) {
-			// All characters matched
-			return true;
-		}
-		// We matched all characters but the tested string is longer.
-		// Check if it ends with a separating character. If not, then it contains a longer name and therefore won't
-		// match.
-		++i;
-		return !is_name_char(str[i]);
-	}
-
-	VoxelIDToken get_name() {
-		const unsigned int begin_pos = _position;
-		while (_position < _str.size()) {
-			const char32_t c = _str[_position];
-			if (!is_name_char(c)) {
-				break;
-			}
-			++_position;
-		}
-		VoxelIDToken token;
-		token.type = VoxelIDToken::NAME;
-		token.position = begin_pos;
-		token.size = _position - begin_pos;
-		return token;
-	}
-
-	VoxelIDToken get_integer() {
-		uint32_t n = 0;
-		char32_t c = 0;
-		const unsigned int begin_pos = _position;
-		while (_position < _str.size()) {
-			c = _str[_position];
-			if (!is_digit(c)) {
-				break;
-			}
-			n = n * 10 + (c - '0');
-			++_position;
-		}
-		VoxelIDToken token;
-		token.type = VoxelIDToken::INTEGER;
-		token.position = begin_pos;
-		token.size = _position - begin_pos;
-		token.integer_value = n;
-		return token;
+		return i == str.size();
 	}
 
 	unsigned int _position;
@@ -610,6 +588,22 @@ private:
 };
 
 } // namespace
+
+bool VoxelBlockyTypeLibrary::is_valid_id_name(const VoxelID &id) {
+	if (!VoxelIDTokenizer::is_valid_name(id.type_name)) {
+		return false;
+	}
+	for (unsigned int i = 0; i < id.variant_key.attribute_names.size(); ++i) {
+		const StringName &name = id.variant_key.attribute_names[i];
+		if (zylann::godot::is_empty(name)) {
+			break;
+		}
+		if (!VoxelIDTokenizer::is_valid_name(name)) {
+			return false;
+		}
+	}
+	return true;
+}
 
 bool VoxelBlockyTypeLibrary::parse_voxel_id(const String &p_str, VoxelID &out_id) {
 	Span<const char32_t> str(p_str.ptr(), p_str.length());
@@ -765,6 +759,13 @@ PackedStringArray VoxelBlockyTypeLibrary::serialize_id_map_to_string_array(const
 		const VoxelID &id = id_map[model_index];
 		if (zylann::godot::is_empty(id.type_name)) {
 			continue;
+		}
+		if (!is_valid_id_name(id)) {
+			ERR_PRINT(
+					String("Voxel ID \"") + id.to_string() +
+					"\" contains a type or attribute name that can't be loaded back. Names can't be empty, contain "
+					"whitespace or any of `[],=`, be only digits, or be `true` or `false`."
+			);
 		}
 		array_w[model_index] = id.to_string();
 	}

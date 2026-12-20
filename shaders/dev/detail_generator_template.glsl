@@ -17,6 +17,7 @@ layout (set = 0, binding = 0, std430) restrict readonly buffer PositionBuffer {
 layout (set = 0, binding = 1, std430) restrict readonly buffer Params {
 	int tile_size_pixels;
 	float pixel_world_step;
+	int tile_count;
 } u_params;
 
 layout (set = 0, binding = 2, std430) restrict writeonly buffer OutSDBuffer {
@@ -33,6 +34,12 @@ float get_sd(vec3 pos) {
 void main() {
 	const ivec2 pixel_pos_in_tile = ivec2(gl_GlobalInvocationID.xy);
 	const int tile_index = int(gl_GlobalInvocationID.z);
+
+	// The dispatch rounds sizes up to the work group size: skip invocations past the last tile or pixel
+	if (tile_index >= u_params.tile_count || pixel_pos_in_tile.x >= u_params.tile_size_pixels
+			|| pixel_pos_in_tile.y >= u_params.tile_size_pixels) {
+		return;
+	}
 
 	const int index = pixel_pos_in_tile.x + pixel_pos_in_tile.y * u_params.tile_size_pixels 
 		+ tile_index * u_params.tile_size_pixels * u_params.tile_size_pixels;

@@ -1191,8 +1191,9 @@ bool VoxelData::has_blocks_with_voxels_in_area_broad_mip_test(Box3i box_in_voxel
 	const Vector3i box_size_in_blocks = box_in_voxels.size >> get_block_size_po2();
 	const int box_size_in_blocks_longest_axis =
 			math::max(box_size_in_blocks.x, math::max(box_size_in_blocks.y, box_size_in_blocks.z));
+	// The last LOD is `lod_count - 1`. Maps past it are always empty, so querying one would report no edits at all.
 	const int top_lod_index =
-			math::min(math::get_next_power_of_two_32_shift(box_size_in_blocks_longest_axis), get_lod_count());
+			math::min(math::get_next_power_of_two_32_shift(box_size_in_blocks_longest_axis), int(get_lod_count()) - 1);
 
 	// Find if edited mips exist
 	const Lod &mip_data_lod = _lods[top_lod_index];

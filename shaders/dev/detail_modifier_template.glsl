@@ -18,6 +18,7 @@ layout (set = 0, binding = 0, std430) restrict readonly buffer PositionBuffer {
 layout (set = 0, binding = 1, std430) restrict readonly buffer DetailParams {
 	int tile_size_pixels;
 	float pixel_world_step;
+	int tile_count;
 } u_detail_params;
 
 layout (set = 0, binding = 2, std430) restrict readonly buffer InSDBuffer {
@@ -58,6 +59,12 @@ float sd_smooth_subtract(float b, float a, float s) {
 void main() {
 	const ivec2 pixel_pos_in_tile = ivec2(gl_GlobalInvocationID.xy);
 	const int tile_index = int(gl_GlobalInvocationID.z);
+
+	// The dispatch rounds sizes up to the work group size: skip invocations past the last tile or pixel
+	if (tile_index >= u_detail_params.tile_count || pixel_pos_in_tile.x >= u_detail_params.tile_size_pixels
+			|| pixel_pos_in_tile.y >= u_detail_params.tile_size_pixels) {
+		return;
+	}
 
 	const int index = pixel_pos_in_tile.x + pixel_pos_in_tile.y * u_detail_params.tile_size_pixels 
 		+ tile_index * u_detail_params.tile_size_pixels * u_detail_params.tile_size_pixels;

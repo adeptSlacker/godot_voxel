@@ -154,12 +154,17 @@ void RenderDetailTextureGPUTask::prepare(GPUTaskContext &ctx) {
 		Vector3f block_origin_world;
 		float pixel_world_step;
 		int32_t tile_size_pixels;
+		// Shaders skip invocations past this, since dispatches are rounded up to the work group size
+		int32_t tile_count;
 	};
 
 	PackedByteArray gather_hits_params_pba;
 	copy_bytes_to(
 			gather_hits_params_pba,
-			GatherHitsParams{ params.block_origin_world, params.pixel_world_step, params.tile_size_pixels }
+			GatherHitsParams{ params.block_origin_world,
+							  params.pixel_world_step,
+							  params.tile_size_pixels,
+							  static_cast<int32_t>(tile_data.size()) }
 	);
 
 	// TODO Might be better to use a Uniform Buffer for this. They might be faster for small amounts of data, but need
@@ -187,11 +192,15 @@ void RenderDetailTextureGPUTask::prepare(GPUTaskContext &ctx) {
 
 	struct GeneratorParams {
 		int32_t tile_size_pixels;
-		float pxiel_world_step;
+		float pixel_world_step;
+		int32_t tile_count;
 	};
 
 	PackedByteArray generator_params_pba;
-	copy_bytes_to(generator_params_pba, GeneratorParams{ params.tile_size_pixels, params.pixel_world_step });
+	copy_bytes_to(
+			generator_params_pba,
+			GeneratorParams{ params.tile_size_pixels, params.pixel_world_step, static_cast<int32_t>(tile_data.size()) }
+	);
 
 	_generator_params_sb = storage_buffer_pool.allocate(generator_params_pba);
 
@@ -231,13 +240,17 @@ void RenderDetailTextureGPUTask::prepare(GPUTaskContext &ctx) {
 		int32_t tiles_x;
 		float max_deviation_cosine;
 		float max_deviation_sine;
+		int32_t tile_count;
 	};
 
 	PackedByteArray normalmap_params_pba;
 	copy_bytes_to(
 			normalmap_params_pba,
-			NormalmapParams{
-					params.tile_size_pixels, params.tiles_x, params.max_deviation_cosine, params.max_deviation_sine }
+			NormalmapParams{ params.tile_size_pixels,
+							 params.tiles_x,
+							 params.max_deviation_cosine,
+							 params.max_deviation_sine,
+							 static_cast<int32_t>(tile_data.size()) }
 	);
 
 	_normalmap_params_sb = storage_buffer_pool.allocate(normalmap_params_pba);

@@ -7,6 +7,7 @@
 
 #include "../containers/span.h"
 #include "../math/interval.h"
+#include "../thread/mutex.h"
 
 #if defined(__GNUC__) && !defined(__clang__)
 // FastNoise2 uses virtual inheritance, but Godot 4.5 added a warning to enforce not using it.
@@ -239,7 +240,13 @@ private:
 	float _remap_dst_min = -1.0;
 	float _remap_dst_max = 1.0;
 
+	FastNoise::SmartNode<> get_generator() const;
+	void set_generator(FastNoise::SmartNode<> generator);
+
+	// Replaced on the main thread while workers may be generating, so it must only be accessed through
+	// `get_generator` and `set_generator`.
 	FastNoise::SmartNode<> _generator;
+	mutable Mutex _generator_mutex;
 };
 
 } // namespace zylann

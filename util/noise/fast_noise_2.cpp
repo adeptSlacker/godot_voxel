@@ -3,6 +3,7 @@
 #include "../containers/std_vector.h"
 #include "../math/funcs.h"
 #include "../math/vector3.h"
+#include "gd_noise_range.h"
 #include <core/io/image.h>
 
 #ifdef ZN_GODOT
@@ -15,7 +16,7 @@ FastNoise2::FastNoise2() {
 	// Setup default
 	update_generator();
 	// https://github.com/Auburn/FastNoise2/issues/136
-	_generator->GetSIMDLevel();
+	get_generator()->GetSIMDLevel();
 }
 
 void FastNoise2::set_encoded_node_tree(String data) {
@@ -26,7 +27,7 @@ void FastNoise2::set_encoded_node_tree(String data) {
 }
 
 bool FastNoise2::is_valid() const {
-	return _generator.get() != nullptr;
+	return get_generator().get() != nullptr;
 }
 
 String FastNoise2::get_encoded_node_tree() const {
@@ -36,7 +37,7 @@ String FastNoise2::get_encoded_node_tree() const {
 
 FastNoise2::SIMDLevel FastNoise2::get_simd_level() const {
 	ERR_FAIL_COND_V(!is_valid(), SIMD_NULL);
-	return SIMDLevel(_generator->GetSIMDLevel());
+	return SIMDLevel(get_generator()->GetSIMDLevel());
 }
 
 const char *FastNoise2::get_simd_level_name_c_str(SIMDLevel level) {
@@ -344,12 +345,12 @@ int FastNoise2::get_cellular_index1() const {
 
 float FastNoise2::get_noise_2d_single(Vector2 pos) const {
 	ERR_FAIL_COND_V(!is_valid(), 0.0);
-	return _generator->GenSingle2D(pos.x, pos.y, _seed);
+	return get_generator()->GenSingle2D(pos.x, pos.y, _seed);
 }
 
 float FastNoise2::get_noise_3d_single(Vector3 pos) const {
 	ERR_FAIL_COND_V(!is_valid(), 0.0);
-	return _generator->GenSingle3D(pos.x, pos.y, pos.z, _seed);
+	return get_generator()->GenSingle3D(pos.x, pos.y, pos.z, _seed);
 }
 
 void FastNoise2::get_noise_2d_series(Span<const float> src_x, Span<const float> src_y, Span<float> dst) const {
@@ -378,12 +379,12 @@ void FastNoise2::get_noise_2d_series(Span<const float> src_x, Span<const float> 
 		// TODO Need to update FastNoise2.
 		// Using a destination buffer smaller than SIMD level is not supposed to break, but it crashes. Using a backing
 		// array too as workaround.
-		_generator->GenPositionArray2D(n.data(), n.size(), src_x.data(), src_y.data(), 0, 0, _seed);
+		get_generator()->GenPositionArray2D(n.data(), n.size(), src_x.data(), src_y.data(), 0, 0, _seed);
 		for (unsigned int i = 0; i < dst.size(); ++i) {
 			dst[i] = n[i];
 		}
 	} else {
-		_generator->GenPositionArray2D(dst.data(), dst.size(), src_x.data(), src_y.data(), 0, 0, _seed);
+		get_generator()->GenPositionArray2D(dst.data(), dst.size(), src_x.data(), src_y.data(), 0, 0, _seed);
 	}
 }
 
@@ -422,12 +423,14 @@ void FastNoise2::get_noise_3d_series(
 		// TODO Need to update FastNoise2.
 		// Using a destination buffer smaller than SIMD level is not supposed to break, but it crashes. Using a backing
 		// array too as workaround.
-		_generator->GenPositionArray3D(n.data(), n.size(), src_x.data(), src_y.data(), src_z.data(), 0, 0, 0, _seed);
+		get_generator()->GenPositionArray3D(
+				n.data(), n.size(), src_x.data(), src_y.data(), src_z.data(), 0, 0, 0, _seed
+		);
 		for (unsigned int i = 0; i < dst.size(); ++i) {
 			dst[i] = n[i];
 		}
 	} else {
-		_generator->GenPositionArray3D(
+		get_generator()->GenPositionArray3D(
 				dst.data(), dst.size(), src_x.data(), src_y.data(), src_z.data(), 0, 0, 0, _seed
 		);
 	}
@@ -437,21 +440,21 @@ void FastNoise2::get_noise_2d_grid(Vector2 origin, Vector2i size, Span<float> ds
 	ERR_FAIL_COND(!is_valid());
 	ERR_FAIL_COND(size.x < 0 || size.y < 0);
 	ERR_FAIL_COND(dst.size() != size_t(size.x) * size_t(size.y));
-	_generator->GenUniformGrid2D(dst.data(), origin.x, origin.y, size.x, size.y, 1.f, _seed);
+	get_generator()->GenUniformGrid2D(dst.data(), origin.x, origin.y, size.x, size.y, 1.f, _seed);
 }
 
 void FastNoise2::get_noise_3d_grid(Vector3 origin, Vector3i size, Span<float> dst) const {
 	ERR_FAIL_COND(!is_valid());
 	ERR_FAIL_COND(!math::is_valid_size(size));
 	ERR_FAIL_COND(dst.size() != size_t(size.x) * size_t(size.y) * size_t(size.z));
-	_generator->GenUniformGrid3D(dst.data(), origin.x, origin.y, origin.z, size.x, size.y, size.z, 1.f, _seed);
+	get_generator()->GenUniformGrid3D(dst.data(), origin.x, origin.y, origin.z, size.x, size.y, size.z, 1.f, _seed);
 }
 
 void FastNoise2::get_noise_2d_grid_tileable(Vector2i size, Span<float> dst) const {
 	ERR_FAIL_COND(!is_valid());
 	ERR_FAIL_COND(size.x < 0 || size.y < 0);
 	ERR_FAIL_COND(dst.size() != size_t(size.x) * size_t(size.y));
-	_generator->GenTileable2D(dst.data(), size.x, size.y, 1.f, _seed);
+	get_generator()->GenTileable2D(dst.data(), size.x, size.y, 1.f, _seed);
 }
 
 void FastNoise2::generate_image(Ref<Image> image, bool tileable) const {
@@ -486,7 +489,7 @@ void FastNoise2::update_generator() {
 		CharString cs = _last_set_encoded_node_tree.utf8();
 		// TODO FastNoise2 crashes if given an empty string.
 		ERR_FAIL_COND_MSG(cs.length() == 0, "Encoded node tree is empty.");
-		_generator = FastNoise::NewFromEncodedNodeTree(cs.get_data());
+		set_generator(FastNoise::NewFromEncodedNodeTree(cs.get_data()));
 		ERR_FAIL_COND_MSG(!is_valid(), "Encoded node tree is invalid.");
 		// TODO Maybe apply period modifier here?
 		// NoiseTool assumes we scale input coordinates so typical noise made in there has period 1...
@@ -593,15 +596,38 @@ void FastNoise2::update_generator() {
 	}
 
 	ERR_FAIL_COND(generator_node.get() == nullptr);
-	_generator = generator_node;
+	set_generator(generator_node);
+}
+
+FastNoise::SmartNode<> FastNoise2::get_generator() const {
+	// Copying the node holds a reference, so a worker can keep using it while the main thread replaces it
+	MutexLock mlock(_generator_mutex);
+	return _generator;
+}
+
+void FastNoise2::set_generator(FastNoise::SmartNode<> generator) {
+	MutexLock mlock(_generator_mutex);
+	_generator = generator;
 }
 
 math::Interval FastNoise2::get_estimated_output_range() const {
+	if (_noise_type == TYPE_ENCODED_NODE_TREE) {
+		// Node trees can output anything, and remapping is not applied to them
+		return get_unknown_noise_range();
+	}
 	// TODO Optimize: better range analysis on FastNoise2
 	// Most noises should have known bounds like FastNoiseLite, but the node-graph nature of this library
 	// can make it difficult to calculate. Would be nice if the library could provide that out of the box.
 	if (is_remap_enabled()) {
-		return math::Interval::from_unordered_values(get_remap_output_min(), get_remap_output_max());
+		// Remap is linear and does not clamp, so map the source range rather than assuming the output range
+		const float src_range = _remap_src_max - _remap_src_min;
+		if (src_range == 0.f) {
+			return get_unknown_noise_range();
+		}
+		const float k = (_remap_dst_max - _remap_dst_min) / src_range;
+		const float a = _remap_dst_min + (-1.f - _remap_src_min) * k;
+		const float b = _remap_dst_min + (1.f - _remap_src_min) * k;
+		return math::Interval::from_unordered_values(a, b);
 	} else {
 		return math::Interval(-1.f, 1.f);
 	}
