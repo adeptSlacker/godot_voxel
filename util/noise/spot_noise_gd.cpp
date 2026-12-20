@@ -1,5 +1,8 @@
 #include "spot_noise_gd.h"
+#include "../errors.h"
 #include "../math/conv.h"
+#include "../math/funcs.h"
+#include "../string/format.h"
 #include "spot_noise.h"
 
 #ifdef ZN_GODOT
@@ -75,11 +78,34 @@ float ZN_SpotNoise::get_noise_3dv(Vector3 pos) const {
 	return SpotNoise::spot_noise_3d(Vector3f(pos.x, pos.y, pos.z), _cell_size, _spot_radius, _jitter, _seed);
 }
 
+namespace {
+const int64_t MAX_AREA_CELL_COUNT = 1 << 24;
+// Beyond this, cell coordinates don't fit in 32-bit integers
+const real_t MAX_CELL_COORDINATE = 1'000'000'000;
+
+bool is_valid_cell_coordinate(real_t v) {
+	return Math::is_finite(v) && Math::abs(v) < MAX_CELL_COORDINATE;
+}
+} // namespace
+
 PackedVector2Array ZN_SpotNoise::get_spot_positions_in_area_2d(Rect2 rect) const {
 	PackedVector2Array positions;
 	const Rect2 norm_rect(rect.position / _cell_size, rect.size / _cell_size);
+	ZN_ASSERT_RETURN_V_MSG(
+			is_valid_cell_coordinate(norm_rect.position.x) && is_valid_cell_coordinate(norm_rect.position.y) &&
+					is_valid_cell_coordinate(norm_rect.get_end().x) && is_valid_cell_coordinate(norm_rect.get_end().y),
+			positions,
+			"Area is too large or invalid"
+	);
 	const Vector2i cminp = to_vec2i(norm_rect.position.floor());
 	const Vector2i cmaxp = to_vec2i(norm_rect.get_end().ceil());
+	// Every cell of the area is visited, so a large area with a small cell size would never finish
+	const int64_t cell_count = int64_t(math::max(cmaxp.x - cminp.x, 0)) * int64_t(math::max(cmaxp.y - cminp.y, 0));
+	ZN_ASSERT_RETURN_V_MSG(
+			cell_count <= MAX_AREA_CELL_COUNT,
+			positions,
+			format("Area spans too many cells ({}, the maximum is {})", cell_count, MAX_AREA_CELL_COUNT)
+	);
 	Vector2i cpos;
 	for (cpos.y = cminp.y; cpos.y < cmaxp.y; ++cpos.y) {
 		for (cpos.x = cminp.x; cpos.x < cmaxp.x; ++cpos.x) {
@@ -96,8 +122,24 @@ PackedVector2Array ZN_SpotNoise::get_spot_positions_in_area_2d(Rect2 rect) const
 PackedVector3Array ZN_SpotNoise::get_spot_positions_in_area_3d(AABB aabb) const {
 	PackedVector3Array positions;
 	const AABB norm_aabb(aabb.position / _cell_size, aabb.size / _cell_size);
+	const Vector3 norm_end = norm_aabb.get_end();
+	ZN_ASSERT_RETURN_V_MSG(
+			is_valid_cell_coordinate(norm_aabb.position.x) && is_valid_cell_coordinate(norm_aabb.position.y) &&
+					is_valid_cell_coordinate(norm_aabb.position.z) && is_valid_cell_coordinate(norm_end.x) &&
+					is_valid_cell_coordinate(norm_end.y) && is_valid_cell_coordinate(norm_end.z),
+			positions,
+			"Area is too large or invalid"
+	);
 	const Vector3i cminp = to_vec3i(norm_aabb.position.floor());
 	const Vector3i cmaxp = to_vec3i(norm_aabb.get_end().ceil());
+	// Every cell of the area is visited, so a large area with a small cell size would never finish
+	const int64_t cell_count = int64_t(math::max(cmaxp.x - cminp.x, 0)) * int64_t(math::max(cmaxp.y - cminp.y, 0)) *
+			int64_t(math::max(cmaxp.z - cminp.z, 0));
+	ZN_ASSERT_RETURN_V_MSG(
+			cell_count <= MAX_AREA_CELL_COUNT,
+			positions,
+			format("Area spans too many cells ({}, the maximum is {})", cell_count, MAX_AREA_CELL_COUNT)
+	);
 	Vector3i cpos;
 	for (cpos.z = cminp.z; cpos.z < cmaxp.z; ++cpos.z) {
 		for (cpos.y = cminp.y; cpos.y < cmaxp.y; ++cpos.y) {
