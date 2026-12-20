@@ -9,6 +9,7 @@
 #include "transvoxel_materials_null.h"
 #include "transvoxel_materials_single_s4.h"
 #include "transvoxel_tables.cpp"
+#include <algorithm>
 
 // Quality isn't great so not available for now.
 #ifdef VOXEL_ENABLE_TRANSVOXEL_MATERIAL_SINGLE_S2
@@ -224,36 +225,48 @@ void build_regular_mesh(
 
 	// Iterate all cells with padding (expected to be neighbors)
 	Vector3i pos;
+	// Iterated in ZXY order (Y innermost), which is how voxel data is laid out, so the inner loop reads contiguous
+	// memory. Vertex reuse only requires that the -X, -Y and -Z neighbors of a cell were visited before it, which holds
+	// in any order where each axis goes up.
 	for (pos.z = min_pos.z; pos.z < max_pos.z; ++pos.z) {
-		for (pos.y = min_pos.y; pos.y < max_pos.y; ++pos.y) {
-			// TODO Optimization: change iteration to be ZXY? (Data is laid out with Y as deepest coordinate)
+		for (pos.x = min_pos.x; pos.x < max_pos.x; ++pos.x) {
 			unsigned int data_index =
-					Vector3iUtil::get_zxy_index(Vector3i(min_pos.x, pos.y, pos.z), block_size_with_padding);
+					Vector3iUtil::get_zxy_index(Vector3i(pos.x, min_pos.y, pos.z), block_size_with_padding);
 
-			for (pos.x = min_pos.x; pos.x < max_pos.x; ++pos.x, data_index += block_size_with_padding.y) {
-				{
-					// The chosen comparison here is very important. This relates to case selections where 4 samples
-					// are equal to the isolevel and 4 others are above or below:
-					// In one of these two cases, there has to be a surface to extract, otherwise no surface will be
-					// allowed to appear if it happens to line up with integer coordinates.
-					// If we used `<` instead of `>`, it would appear to work, but would break those edge cases.
-					// `>` is chosen because it must match the comparison we do with case selection (in Transvoxel
-					// it is inverted).
-					const bool s = sdf_data[data_index] > isolevel;
+			// The case code is built incrementally: the +Y corners of a cell are the -Y corners of the next one, so
+			// each step only samples 4 new corners. Most cells are fully inside or outside, so this test must be fast.
+			//
+			// The chosen comparison here is very important. This relates to case selections where 4 samples
+			// are equal to the isolevel and 4 others are above or below:
+			// In one of these two cases, there has to be a surface to extract, otherwise no surface will be
+			// allowed to appear if it happens to line up with integer coordinates.
+			// If we used `<` instead of `>`, it would appear to work, but would break those edge cases.
+			// `>` is chosen because it must match the comparison we do with case selection (in Transvoxel
+			// it is inverted). `sdf_as_float` negates values, so `sign_f(sdf_as_float(v))` is the same as `v >
+			// isolevel`.
+			//
+			// Corners at Y+0 are bits 0, 1, 4 and 5 of the case code, corners at Y+1 are bits 2, 3, 6 and 7.
+			uint8_t lower_case_bits = //
+					uint8_t(sdf_data[data_index] > isolevel) | //
+					(uint8_t(sdf_data[data_index + n100] > isolevel) << 1) | //
+					(uint8_t(sdf_data[data_index + n001] > isolevel) << 4) | //
+					(uint8_t(sdf_data[data_index + n101] > isolevel) << 5);
 
-					if ( //
-							(sdf_data[data_index + n010] > isolevel) == s &&
-							(sdf_data[data_index + n100] > isolevel) == s &&
-							(sdf_data[data_index + n110] > isolevel) == s &&
-							(sdf_data[data_index + n001] > isolevel) == s &&
-							(sdf_data[data_index + n011] > isolevel) == s &&
-							(sdf_data[data_index + n101] > isolevel) == s &&
-							(sdf_data[data_index + n111] > isolevel) == s
-					) {
-						// Not crossing the isolevel, this cell won't produce any geometry.
-						// We must figure this out as fast as possible, because it will happen a lot.
-						continue;
-					}
+			for (pos.y = min_pos.y; pos.y < max_pos.y; ++pos.y, data_index += n010) {
+				// Concatenate the sign of cell values to obtain the case code.
+				// Index 0 is the less significant bit, and index 7 is the most significant bit.
+				const uint8_t upper_case_bits = //
+						(uint8_t(sdf_data[data_index + n010] > isolevel) << 2) | //
+						(uint8_t(sdf_data[data_index + n110] > isolevel) << 3) | //
+						(uint8_t(sdf_data[data_index + n011] > isolevel) << 6) | //
+						(uint8_t(sdf_data[data_index + n111] > isolevel) << 7);
+				const uint8_t case_code = lower_case_bits | upper_case_bits;
+				// Corners 2, 3, 6, 7 of this cell become corners 0, 1, 4, 5 of the next one
+				lower_case_bits = upper_case_bits >> 2;
+
+				if (case_code == 0 || case_code == 255) {
+					// Not crossing the isolevel, this cell won't produce any geometry.
+					continue;
 				}
 
 				//    6-------7
@@ -278,23 +291,6 @@ void build_regular_mesh(
 				FixedArray<float, 8> cell_samples_sdf;
 				for (unsigned int i = 0; i < corner_data_indices.size(); ++i) {
 					cell_samples_sdf[i] = sdf_as_float(sdf_data[corner_data_indices[i]]);
-				}
-
-				// Concatenate the sign of cell values to obtain the case code.
-				// Index 0 is the less significant bit, and index 7 is the most significant bit.
-				uint8_t case_code = sign_f(cell_samples_sdf[0]);
-				case_code |= (sign_f(cell_samples_sdf[1]) << 1);
-				case_code |= (sign_f(cell_samples_sdf[2]) << 2);
-				case_code |= (sign_f(cell_samples_sdf[3]) << 3);
-				case_code |= (sign_f(cell_samples_sdf[4]) << 4);
-				case_code |= (sign_f(cell_samples_sdf[5]) << 5);
-				case_code |= (sign_f(cell_samples_sdf[6]) << 6);
-				case_code |= (sign_f(cell_samples_sdf[7]) << 7);
-
-				// TODO Is this really needed now that we check isolevel earlier?
-				if (case_code == 0 || case_code == 255) {
-					// If the case_code is 0 or 255, there is no triangulation to do.
-					continue;
 				}
 
 				ReuseCell &current_reuse_cell = cache.get_reuse_cell(pos);
@@ -595,8 +591,8 @@ void build_regular_mesh(
 					cell_info->push_back(CellInfo{ pos - min_pos, static_cast<uint8_t>(effective_triangle_count) });
 				}
 
-			} // x
-		} // y
+			} // y
+		} // x
 	} // z
 }
 
@@ -1090,21 +1086,39 @@ void build_transition_mesh(
 	} // for y
 }
 
+// Dense copy of a channel, used when the channel is uniform but meshing needs to read it by index
 template <typename T>
-Span<const T> get_or_decompress_channel(const VoxelBuffer &voxels, StdVector<T> &backing_buffer, unsigned int channel) {
+struct UniformChannelBackingBuffer {
+	StdVector<T> data;
+	// When true, every value of `data` equals `value`, so filling it again with the same value can be skipped.
+	// Terrains without texturing data have the same uniform weights in every block.
+	bool holds_uniform_value = false;
+	T value = 0;
+};
+
+template <typename T>
+Span<const T> get_or_decompress_channel(
+		const VoxelBuffer &voxels,
+		UniformChannelBackingBuffer<T> &backing_buffer,
+		unsigned int channel
+) {
 	//
 	ZN_ASSERT_RETURN_V(
 			voxels.get_channel_depth(channel) == VoxelBuffer::get_depth_from_size(sizeof(T)), Span<const T>()
 	);
 
 	if (voxels.get_channel_compression(channel) == VoxelBuffer::COMPRESSION_UNIFORM) {
-		backing_buffer.resize(Vector3iUtil::get_volume_u64(voxels.get_size()));
+		const size_t volume = static_cast<size_t>(Vector3iUtil::get_volume_u64(voxels.get_size()));
 		const T v = voxels.get_voxel(Vector3i(), channel);
-		// TODO Could use a fast fill using 8-byte blocks or intrinsics?
-		for (unsigned int i = 0; i < backing_buffer.size(); ++i) {
-			backing_buffer[i] = v;
+		StdVector<T> &data = backing_buffer.data;
+		if (!backing_buffer.holds_uniform_value || backing_buffer.value != v || data.size() < volume) {
+			// Fill the whole capacity, so smaller blocks later can still skip the fill
+			data.resize(math::max(volume, data.size()));
+			std::fill(data.begin(), data.end(), v);
+			backing_buffer.holds_uniform_value = true;
+			backing_buffer.value = v;
 		}
-		return to_span_const(backing_buffer);
+		return Span<const T>(data.data(), volume);
 
 	} else {
 		Span<const uint8_t> data_bytes;
@@ -1135,8 +1149,8 @@ Span<const T> get_or_decompress_channel(const VoxelBuffer &voxels, StdVector<T> 
 // Fixed for now by clamping vertex interpolation away from cell corners (see `edge_clamp_margin`).
 
 // TODO Candidate for temp allocator
-StdVector<uint16_t> &get_tls_weights_backing_buffer_u16() {
-	thread_local StdVector<uint16_t> tls_weights_backing_buffer_u16;
+UniformChannelBackingBuffer<uint16_t> &get_tls_weights_backing_buffer_u16() {
+	thread_local UniformChannelBackingBuffer<uint16_t> tls_weights_backing_buffer_u16;
 	return tls_weights_backing_buffer_u16;
 }
 
