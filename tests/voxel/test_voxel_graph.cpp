@@ -2912,6 +2912,7 @@ void test_voxel_graph_normalize_zero() {
 	function->add_connection(n_x, 0, n_norm, 0);
 	function->set_node_default_input(n_norm, 1, 0.f);
 	function->set_node_default_input(n_norm, 2, 0.f);
+	function->set_node_default_inputs_autoconnect(n_norm, false);
 	function->add_connection(n_norm, 0, n_out_sd, 0);
 	function->auto_pick_inputs_and_outputs();
 	const CompilationResult result = function->compile(false);

@@ -897,6 +897,11 @@ void test_voxel_tool_buffer_copy() {
 	vb.fill_f(-1.f, VoxelBuffer::CHANNEL_SDF);
 	vb.set_voxel_f(0.5f, Vector3i(2, 3, 4), VoxelBuffer::CHANNEL_SDF);
 
+	// SDF is quantized, so compare against what the source buffer returns rather than the exact values written
+	const float matter_sd = vb.get_voxel_f(Vector3i(0, 0, 0), VoxelBuffer::CHANNEL_SDF);
+	const float marked_sd = vb.get_voxel_f(Vector3i(2, 3, 4), VoxelBuffer::CHANNEL_SDF);
+	ZN_TEST_ASSERT(marked_sd > 0.f && matter_sd < 0.f);
+
 	Ref<VoxelToolBuffer> tool;
 	tool = memnew(VoxelToolBuffer(gd_buffer));
 	tool->set_channel(VoxelBuffer::CHANNEL_SDF);
@@ -905,13 +910,13 @@ void test_voxel_tool_buffer_copy() {
 	VoxelBuffer dst(VoxelBuffer::ALLOCATOR_DEFAULT);
 	dst.create(Vector3i(4, 4, 4));
 	tool->copy(Vector3i(1, 2, 3), dst, 1 << VoxelBuffer::CHANNEL_SDF, false);
-	ZN_TEST_ASSERT(Math::is_equal_approx(dst.get_voxel_f(Vector3i(1, 1, 1), VoxelBuffer::CHANNEL_SDF), 0.5f));
-	ZN_TEST_ASSERT(Math::is_equal_approx(dst.get_voxel_f(Vector3i(0, 0, 0), VoxelBuffer::CHANNEL_SDF), -1.f));
+	ZN_TEST_ASSERT(dst.get_voxel_f(Vector3i(1, 1, 1), VoxelBuffer::CHANNEL_SDF) == marked_sd);
+	ZN_TEST_ASSERT(dst.get_voxel_f(Vector3i(0, 0, 0), VoxelBuffer::CHANNEL_SDF) == matter_sd);
 
 	tool->copy(Vector3i(6, 6, 6), dst, 1 << VoxelBuffer::CHANNEL_SDF, false);
-	ZN_TEST_ASSERT(Math::is_equal_approx(dst.get_voxel_f(Vector3i(1, 1, 1), VoxelBuffer::CHANNEL_SDF), -1.f));
+	ZN_TEST_ASSERT(dst.get_voxel_f(Vector3i(1, 1, 1), VoxelBuffer::CHANNEL_SDF) == matter_sd);
 	// Outside the source buffer: default value (far outside)
-	ZN_TEST_ASSERT(dst.get_voxel_f(Vector3i(3, 3, 3), VoxelBuffer::CHANNEL_SDF) > 0.5f);
+	ZN_TEST_ASSERT(dst.get_voxel_f(Vector3i(3, 3, 3), VoxelBuffer::CHANNEL_SDF) > marked_sd);
 
 	// Smoothing used to copy nothing and paste an empty buffer over the area
 	tool->smooth_sphere(Vector3(4, 4, 4), 2.f, 1);
