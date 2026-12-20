@@ -127,6 +127,9 @@ public:
 	void set_normalmap_begin_lod_index(int lod_index);
 	int get_normalmap_begin_lod_index() const;
 
+	void set_normalmap_refined_tile_resolution(int resolution);
+	int get_normalmap_refined_tile_resolution() const;
+
 	void set_normalmap_max_deviation_degrees(int angle);
 	int get_normalmap_max_deviation_degrees() const;
 
@@ -205,6 +208,8 @@ public:
 		// Total time spent in the last update task, in microseconds.
 		// This only includes the threadable part, not the whole `process` function.
 		uint32_t time_update_task = 0;
+		// How many LOD 0 mesh blocks with edited voxels are known to the refinement, see `refinement_lod`.
+		uint32_t refinement_edited_blocks = 0;
 	};
 
 	const Stats &get_stats() const;

@@ -703,6 +703,7 @@ void test_voxel_lod_terrain_refinement_only_around_edits(
 	});
 	ZN_TEST_ASSERT_MSG(refined, "Edited block was not refined to LOD 0 in time");
 	run_frames_for(*terrain, 300);
+	ZN_TEST_ASSERT(terrain->get_stats().refinement_edited_blocks > 0);
 
 	// Refinement stays around the edit: neighbors are graded, blocks further away stay coarse
 	ZN_TEST_ASSERT(terrain->get_mesh_block_info(surface_bpos, 0).visible);
@@ -725,6 +726,17 @@ void test_voxel_lod_terrain_refinement_only_around_edits(
 			});
 			ZN_TEST_ASSERT_MSG(saved, "Edited block was not saved after the viewer left");
 		}
+		if (full_load_mode) {
+			// Edited data stays loaded, so the refinement keeps knowing about it
+			run_frames_for(*terrain, 60);
+			ZN_TEST_ASSERT(terrain->get_stats().refinement_edited_blocks > 0);
+		} else {
+			// The edit is too far to refine anything and its data unloaded, so the refinement forgets it
+			const bool forgotten = run_frames_until(*terrain, [&terrain]() {
+				return terrain->get_stats().refinement_edited_blocks == 0;
+			});
+			ZN_TEST_ASSERT_MSG(forgotten, "Far edited blocks were not removed from the refinement");
+		}
 
 		viewer.set_position(Vector3(0, SURFACE_HEIGHT, 0));
 		const bool back = run_frames_until(*terrain, [&terrain, surface_bpos]() {
@@ -732,6 +744,7 @@ void test_voxel_lod_terrain_refinement_only_around_edits(
 			return info.has_mesh && info.visible;
 		});
 		ZN_TEST_ASSERT_MSG(back, "Refined blocks did not show again after the viewer came back");
+		ZN_TEST_ASSERT(terrain->get_stats().refinement_edited_blocks > 0);
 		run_frames_for(*terrain, 300);
 		ZN_TEST_ASSERT(!terrain->get_mesh_block_info(Vector3i(3, 0, 0), 0).exists);
 		ZN_TEST_ASSERT(!terrain->get_mesh_block_info(Vector3i(-4, 0, 0), 1).exists);

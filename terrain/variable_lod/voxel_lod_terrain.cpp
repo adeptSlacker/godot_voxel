@@ -915,6 +915,7 @@ void VoxelLodTerrain::reset_maps() {
 		rs.mask_dirty = true;
 		rs.mask_built_after_full_load = false;
 		rs.edited_lod0_mesh_blocks.clear();
+		rs.prune_viewer_node_positions.clear();
 		MutexLock mlock(rs.new_edited_lod0_data_blocks_mutex);
 		rs.new_edited_lod0_data_blocks.clear();
 	}
@@ -1652,6 +1653,7 @@ void VoxelLodTerrain::apply_main_thread_update_tasks() {
 	_stats.time_io_requests = state.stats.time_io_requests;
 	_stats.time_mesh_requests = state.stats.time_mesh_requests;
 	_stats.time_update_task = state.stats.time_total;
+	_stats.refinement_edited_blocks = state.stats.refinement_edited_blocks;
 }
 
 void VoxelLodTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob) {
@@ -2157,7 +2159,7 @@ void try_apply_parent_detail_texture_to_block(
 		unsigned int mesh_block_size,
 		const VoxelMeshBlockVLT &parent_block,
 		Vector3i parent_bpos,
-		const DetailRenderingSettings &detail_texture_settings
+		const VoxelLodTerrainUpdateData::Settings &settings
 ) {
 	//
 	Ref<ShaderMaterial> parent_material = parent_block.get_shader_material();
@@ -2192,8 +2194,7 @@ void try_apply_parent_detail_texture_to_block(
 	material.set_shader_parameter(sn.u_voxel_virtual_texture_fade, 1.f);
 
 	const unsigned int parent_lod_index = lod_index + 1;
-	const unsigned int tile_size =
-			get_detail_texture_tile_resolution_for_lod(detail_texture_settings, parent_lod_index);
+	const unsigned int tile_size = settings.get_detail_texture_tile_resolution(parent_lod_index);
 	material.set_shader_parameter(sn.u_voxel_virtual_texture_tile_size, tile_size);
 
 	block.detail_texture_fallback_level = fallback_level;
@@ -2233,7 +2234,7 @@ void VoxelLodTerrain::try_apply_parent_detail_texture_to_block(
 			get_mesh_block_size(),
 			*parent_block,
 			parent_bpos,
-			_update_data->settings.detail_texture_settings
+			_update_data->settings
 	);
 }
 
@@ -2277,8 +2278,7 @@ void VoxelLodTerrain::apply_detail_texture_update_to_block(
 		}
 
 		// We may set this again in case the material was using textures from the parent LOD as a temporary fallback
-		const unsigned int tile_size =
-				get_detail_texture_tile_resolution_for_lod(_update_data->settings.detail_texture_settings, lod_index);
+		const unsigned int tile_size = _update_data->settings.get_detail_texture_tile_resolution(lod_index);
 		material->set_shader_parameter(sn.u_voxel_virtual_texture_tile_size, tile_size);
 	}
 	// If the material is not valid... well it means the user hasn't set up one, so all the hardwork of making these
@@ -2614,6 +2614,7 @@ Dictionary VoxelLodTerrain::_b_get_statistics() const {
 	d["time_mesh_requests"] = _stats.time_mesh_requests;
 	d["time_update_task"] = _stats.time_update_task;
 	d["blocked_lods"] = _stats.blocked_lods;
+	d["refinement_edited_blocks"] = _stats.refinement_edited_blocks;
 
 	// Process
 	d["dropped_block_loads"] = _stats.dropped_block_loads;
@@ -2762,6 +2763,14 @@ void VoxelLodTerrain::set_normalmap_begin_lod_index(int lod_index) {
 
 int VoxelLodTerrain::get_normalmap_begin_lod_index() const {
 	return _update_data->settings.detail_texture_settings.begin_lod_index;
+}
+
+void VoxelLodTerrain::set_normalmap_refined_tile_resolution(int resolution) {
+	_update_data->settings.refinement_detail_texture_tile_resolution = math::clamp(resolution, 0, 128);
+}
+
+int VoxelLodTerrain::get_normalmap_refined_tile_resolution() const {
+	return _update_data->settings.refinement_detail_texture_tile_resolution;
 }
 
 void VoxelLodTerrain::set_normalmap_max_deviation_degrees(int angle) {
@@ -3866,6 +3875,14 @@ void VoxelLodTerrain::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_normalmap_begin_lod_index"), &Self::get_normalmap_begin_lod_index);
 
 	ClassDB::bind_method(
+			D_METHOD("set_normalmap_refined_tile_resolution", "resolution"),
+			&Self::set_normalmap_refined_tile_resolution
+	);
+	ClassDB::bind_method(
+			D_METHOD("get_normalmap_refined_tile_resolution"), &Self::get_normalmap_refined_tile_resolution
+	);
+
+	ClassDB::bind_method(
 			D_METHOD("set_normalmap_max_deviation_degrees", "angle"), &Self::set_normalmap_max_deviation_degrees
 	);
 	ClassDB::bind_method(D_METHOD("get_normalmap_max_deviation_degrees"), &Self::get_normalmap_max_deviation_degrees);
@@ -4017,6 +4034,11 @@ void VoxelLodTerrain::_bind_methods() {
 			PropertyInfo(Variant::INT, "normalmap_begin_lod_index"),
 			"set_normalmap_begin_lod_index",
 			"get_normalmap_begin_lod_index"
+	);
+	ADD_PROPERTY(
+			PropertyInfo(Variant::INT, "normalmap_refined_tile_resolution", PROPERTY_HINT_RANGE, "0,128"),
+			"set_normalmap_refined_tile_resolution",
+			"get_normalmap_refined_tile_resolution"
 	);
 	ADD_PROPERTY(
 			PropertyInfo(Variant::INT, "normalmap_max_deviation_degrees"),

@@ -1,5 +1,6 @@
 #include "test_refinement_mask.h"
 #include "../../terrain/variable_lod/refinement_mask.h"
+#include "../../terrain/variable_lod/voxel_lod_terrain_update_data.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/testing/test_macros.h"
 #include <cmath>
@@ -118,5 +119,49 @@ void test_lod_distance_for_pixel_error() {
 	// The default refinement distance is about 2 pixels
 	ZN_TEST_ASSERT(std::abs(two_pixels - constants::DEFAULT_REFINEMENT_LOD_DISTANCE) < 1.f);
 }
+
+#ifdef VOXEL_ENABLE_SMOOTH_MESHING
+
+void test_refinement_detail_texture_settings() {
+	VoxelLodTerrainUpdateData::Settings settings;
+	settings.detail_texture_settings.enabled = true;
+	settings.detail_texture_settings.begin_lod_index = 3;
+	settings.detail_texture_settings.tile_resolution_min = 4;
+	settings.detail_texture_settings.tile_resolution_max = 16;
+	settings.refinement_detail_texture_tile_resolution = 6;
+
+	// Without refinement, LODs follow `begin_lod_index` and double their resolution up to the maximum
+	settings.refinement_lod = 0;
+	ZN_TEST_ASSERT(!settings.is_detail_texture_enabled_for_lod(0));
+	ZN_TEST_ASSERT(!settings.is_detail_texture_enabled_for_lod(2));
+	ZN_TEST_ASSERT(settings.is_detail_texture_enabled_for_lod(3));
+	ZN_TEST_ASSERT(settings.get_detail_texture_tile_resolution(3) == 4);
+	ZN_TEST_ASSERT(settings.get_detail_texture_tile_resolution(4) == 8);
+	ZN_TEST_ASSERT(settings.get_detail_texture_tile_resolution(6) == 16);
+
+	// Refined LODs get the refined resolution, even below `begin_lod_index`. Other LODs don't change.
+	settings.refinement_lod = 4;
+	for (unsigned int lod_index = 0; lod_index < 4; ++lod_index) {
+		ZN_TEST_ASSERT(settings.is_detail_texture_enabled_for_lod(lod_index));
+		ZN_TEST_ASSERT(settings.get_detail_texture_tile_resolution(lod_index) == 6);
+		const DetailRenderingSettings s = settings.get_detail_texture_settings_for_lod(lod_index);
+		ZN_TEST_ASSERT(s.enabled);
+		ZN_TEST_ASSERT(get_detail_texture_tile_resolution_for_lod(s, lod_index) == 6);
+	}
+	ZN_TEST_ASSERT(settings.get_detail_texture_tile_resolution(4) == 8);
+	ZN_TEST_ASSERT(settings.get_detail_texture_settings_for_lod(4).begin_lod_index == 3);
+
+	// 0 uses the same rule as other LODs
+	settings.refinement_detail_texture_tile_resolution = 0;
+	ZN_TEST_ASSERT(!settings.is_detail_texture_enabled_for_lod(2));
+	ZN_TEST_ASSERT(settings.get_detail_texture_tile_resolution(3) == 4);
+
+	// Disabled normalmaps stay disabled on refined LODs
+	settings.refinement_detail_texture_tile_resolution = 6;
+	settings.detail_texture_settings.enabled = false;
+	ZN_TEST_ASSERT(!settings.is_detail_texture_enabled_for_lod(0));
+}
+
+#endif
 
 } // namespace zylann::voxel::tests

@@ -240,6 +240,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 	VOXEL_TEST(test_refinement_mask_grading);
 	VOXEL_TEST(test_refinement_mask_empty);
+	VOXEL_TEST(test_refinement_detail_texture_settings);
 	VOXEL_TEST(test_lod_distance_for_pixel_error);
 	// Terrain node tests. They need an initialized SceneTree.
 	VOXEL_TEST(test_voxel_terrain_streaming_meshing_collision);
