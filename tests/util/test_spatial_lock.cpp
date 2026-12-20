@@ -36,23 +36,23 @@ void test_spatial_lock_misc() {
 	Thread thread;
 	thread.start(
 			[](void *userdata) {
-				SpatialLock3D &spatial_lock = *static_cast<SpatialLock3D *>(userdata);
+				SpatialLock3D &thread_lock = *static_cast<SpatialLock3D *>(userdata);
 
 				// Try to lock a box overlapping the one locked by the main thread. It's for read too, it should succeed
 				const BoxBounds3i box2 = BoxBounds3i::from_min_max_included(Vector3i(0, 0, 0), Vector3i(3, 4, 5));
-				ZN_TEST_ASSERT(spatial_lock.try_lock_read(box2) == true);
+				ZN_TEST_ASSERT(thread_lock.try_lock_read(box2) == true);
 
-				spatial_lock.unlock_read(box2);
+				thread_lock.unlock_read(box2);
 
 				// Try to lock a box overlapping the one locked by the main thread. It's for write, should not succeed
 				const BoxBounds3i box3 = BoxBounds3i::from_position(Vector3i(0, 0, 0));
-				ZN_TEST_ASSERT(spatial_lock.try_lock_write(box3) == false);
+				ZN_TEST_ASSERT(thread_lock.try_lock_write(box3) == false);
 
 				// Try to lock a box not overlapping the one locked by the main thread. It should succeed.
 				const BoxBounds3i box4 = BoxBounds3i::from_position(Vector3i(5, 0, 0));
-				ZN_TEST_ASSERT(spatial_lock.try_lock_write(box4) == true);
+				ZN_TEST_ASSERT(thread_lock.try_lock_write(box4) == true);
 
-				spatial_lock.unlock_write(box4);
+				thread_lock.unlock_write(box4);
 			},
 			&spatial_lock
 	);
@@ -82,25 +82,25 @@ void test_spatial_lock_2d() {
 	Thread thread;
 	thread.start(
 			[](void *userdata) {
-				SpatialLock2D &spatial_lock = *static_cast<SpatialLock2D *>(userdata);
+				SpatialLock2D &thread_lock = *static_cast<SpatialLock2D *>(userdata);
 
 				// Overlapping read is allowed
 				const BoxBounds2i box2 = BoxBounds2i::from_min_max_included(Vector2i(0, 0), Vector2i(3, 4));
-				ZN_TEST_ASSERT(spatial_lock.try_lock_read(box2) == true);
+				ZN_TEST_ASSERT(thread_lock.try_lock_read(box2) == true);
 				{
-					SpatialLock2D::UnlockReadOnScopeExit srlock(spatial_lock, box2);
+					SpatialLock2D::UnlockReadOnScopeExit srlock(thread_lock, box2);
 				}
 
 				// Overlapping write is not
-				ZN_TEST_ASSERT(spatial_lock.try_lock_write(BoxBounds2i::from_position(Vector2i(0, 0))) == false);
+				ZN_TEST_ASSERT(thread_lock.try_lock_write(BoxBounds2i::from_position(Vector2i(0, 0))) == false);
 
 				// Distant write is
 				const BoxBounds2i box4 = BoxBounds2i::from_position(Vector2i(10, 0));
-				ZN_TEST_ASSERT(spatial_lock.try_lock_write(box4) == true);
+				ZN_TEST_ASSERT(thread_lock.try_lock_write(box4) == true);
 				{
-					SpatialLock2D::UnlockWriteOnScopeExit swlock(spatial_lock, box4);
+					SpatialLock2D::UnlockWriteOnScopeExit swlock(thread_lock, box4);
 				}
-				ZN_TEST_ASSERT(spatial_lock.get_locked_boxes_count() == 1);
+				ZN_TEST_ASSERT(thread_lock.get_locked_boxes_count() == 1);
 			},
 			&spatial_lock
 	);
@@ -114,9 +114,9 @@ void test_spatial_lock_2d() {
 	Context ctx{ spatial_lock };
 	thread.start(
 			[](void *userdata) {
-				Context &ctx = *static_cast<Context *>(userdata);
-				SpatialLock2D::Write wlock(ctx.lock, BoxBounds2i::from_position(Vector2i(0, 0)));
-				ctx.acquired = true;
+				Context &thread_ctx = *static_cast<Context *>(userdata);
+				SpatialLock2D::Write wlock(thread_ctx.lock, BoxBounds2i::from_position(Vector2i(0, 0)));
+				thread_ctx.acquired = true;
 			},
 			&ctx
 	);
