@@ -596,10 +596,12 @@ void uninitialize_voxel_module(ModuleInitializationLevel p_level) {
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 		VoxelMesherTransvoxel::free_static_resources();
 #endif
+		zylann::voxel::godot::VoxelEngine::destroy_singleton();
+		// The engine's destructor joins worker threads. Tasks still running until then (scheduled from scripts, or
+		// generator tasks in flight) can use string names and graph node types, so those go after it.
+		VoxelEngine::destroy_singleton();
 		VoxelStringNames::destroy_singleton();
 		pg::NodeTypeDB::destroy_singleton();
-		zylann::voxel::godot::VoxelEngine::destroy_singleton();
-		VoxelEngine::destroy_singleton();
 
 		// Do this last as VoxelEngine might still be holding some refs to voxel blocks
 		VoxelMemoryPool::destroy_singleton();

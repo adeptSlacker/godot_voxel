@@ -1,6 +1,7 @@
 #include "priority_dependency.h"
 #include "../constants/voxel_constants.h"
 #include "../util/math/funcs.h"
+#include <limits>
 
 namespace zylann::voxel {
 
@@ -14,14 +15,23 @@ TaskPriority PriorityDependency::evaluate(uint8_t lod_index, uint8_t band2_prior
 
 	const Vector3f block_position = world_position;
 
-	// When there are no viewers, we can't really prioritize by distance.
-	// For some tasks (meshing) it will likely cancel them.
-	float closest_distance_sq = 999999.f;
+	// When there are no viewers, we can't really prioritize by distance, so a fixed distance is reported. Tasks whose
+	// drop distance is shorter get cancelled. That list can also be empty for a frame when viewers are created at the
+	// same time as the first terrain (see `PriorityDependency`), so tasks with longer drop distances must not be
+	// cancelled because of it.
+	static constexpr float NO_VIEWER_DISTANCE_SQ = 999999.f;
+	float closest_distance_sq = NO_VIEWER_DISTANCE_SQ;
 
-	for (unsigned int i = 0; i < viewer_count; ++i) {
-		const float d = math::distance_squared(viewer_positions[i], block_position);
-		if (d < closest_distance_sq) {
-			closest_distance_sq = d;
+	if (viewer_count > 0) {
+		// Not starting from the no-viewer distance: blocks further than it from every viewer must report their real
+		// distance, otherwise they all share the same priority, and tasks for blocks left far behind (after a
+		// teleport, or fast travel) are never dropped.
+		closest_distance_sq = std::numeric_limits<float>::max();
+		for (unsigned int i = 0; i < viewer_count; ++i) {
+			const float d = math::distance_squared(viewer_positions[i], block_position);
+			if (d < closest_distance_sq) {
+				closest_distance_sq = d;
+			}
 		}
 	}
 
@@ -32,7 +42,8 @@ TaskPriority PriorityDependency::evaluate(uint8_t lod_index, uint8_t band2_prior
 	// TODO Any way to optimize out the sqrt? Maybe with a fast integer version?
 	// I added it because the LOD modifier was not working with squared distances,
 	// which led blocks to subdivide too much compared to their neighbors, making cracks more likely to happen
-	const int distance = static_cast<int>(Math::sqrt(closest_distance_sq));
+	// Clamped before conversion, so huge distances don't overflow. Priority bottoms out long before that.
+	const int distance = static_cast<int>(math::min(Math::sqrt(closest_distance_sq), 1.0e9f));
 
 	// TODO Prioritizing LOD makes generation slower... but not prioritizing makes cracks more likely to appear...
 	// This could be fixed by allowing the volume to preemptively request blocks of the next LOD?
