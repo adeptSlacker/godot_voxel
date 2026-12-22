@@ -1,15 +1,20 @@
 name: 📦 Orbital Decay Release Builds
 # Builds the double-precision engine binaries Orbital Decay pins (editor and release template), against the Godot
 # version it uses, with the same SCons options as its `tools/voxel_toolchain.json`. Pushing a tag named `od-*` builds
-# them and publishes a GitHub release with the binaries and their SHA-256 sums.
+# them and publishes a GitHub release with the binaries and their SHA-256 sums. Running it by hand builds the given
+# commit, and creates the tag with the release if it doesn't exist yet.
 on:
   push:
     tags: [ 'od-*' ]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing od-* tag to build and release"
+        description: "od-* tag to release (created if missing)"
         required: true
+      commit:
+        description: "Commit to build when the tag doesn't exist yet"
+        required: false
+        default: "master"
 
 permissions:
   contents: write
@@ -17,9 +22,23 @@ permissions:
 env:
   GODOT_BASE_BRANCH: "4.7.2-stable"
   RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  # A pushed tag builds itself. A manual run builds the commit it was given, which the release then tags.
+  BUILD_REF: ${{ github.event.inputs.commit || github.ref_name }}
 
 jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BUILD_REF }}
+      - id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: resolve
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -56,7 +75,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: modules/voxel
-          ref: ${{ env.RELEASE_TAG }}
+          ref: ${{ needs.resolve.outputs.sha }}
 
       - name: Set up Python 3.x
         if: ${{ matrix.platform == 'windows' }}
@@ -104,7 +123,7 @@ jobs:
           path: release/${{ matrix.asset_name }}
 
   release:
-    needs: build
+    needs: [resolve, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -124,5 +143,5 @@ jobs:
         run: |
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 || \
             gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "$RELEASE_TAG" \
-              --notes "Double-precision builds for Orbital Decay: Godot ${GODOT_BASE_BRANCH} with this module at ${RELEASE_TAG}. SHA-256 sums are in SHA256SUMS.txt."
+              --target "${{ needs.resolve.outputs.sha }}" --notes "Double-precision builds for Orbital Decay: Godot ${GODOT_BASE_BRANCH} with this module at ${RELEASE_TAG}. SHA-256 sums are in SHA256SUMS.txt."
           gh release upload "$RELEASE_TAG" release/* --repo "$GITHUB_REPOSITORY" --clobber
