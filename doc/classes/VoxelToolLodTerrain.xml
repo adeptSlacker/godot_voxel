@@ -36,6 +36,15 @@
 			<param index="0" name="center" type="Vector3" />
 			<param index="1" name="radius" type="float" />
 			<description>
+				Same as [method VoxelTool.do_sphere], but runs on a worker thread. The edit is applied once the voxels of the area are generated, and after previous asynchronous edits. Requires [member VoxelLodTerrain.full_load_mode_enabled].
+			</description>
+		</method>
+		<method name="do_sphere_async_tracked" experimental="">
+			<return type="VoxelSaveCompletionTracker" />
+			<param index="0" name="center" type="Vector3" />
+			<param index="1" name="radius" type="float" />
+			<description>
+				Same as [method do_sphere_async], and returns a tracker to know when the edit is done. It completes after the edit was applied and the area was scheduled for saving and remeshing, so blocks saved after that include the edit. It is aborted if the edit never runs, for example when the terrain is reset or freed first. Returns [code]null[/code] if the area isn't editable.
 			</description>
 		</method>
 		<method name="get_raycast_binary_search_iterations" qualifiers="const">

@@ -158,7 +158,14 @@ public:
 	void post_edit_modifiers(Box3i p_voxel_box);
 
 	// TODO This still sucks atm cuz the edit will still run on the main thread
-	void push_async_edit(IThreadedTask *task, Box3i box, std::shared_ptr<AsyncDependencyTracker> tracker);
+	// `committed_tracker` is optional. It completes after the edit ran and the main thread scheduled saving and
+	// remeshing of `box`, and aborts if the edit never runs.
+	void push_async_edit(
+			IThreadedTask *task,
+			Box3i box,
+			std::shared_ptr<AsyncDependencyTracker> tracker,
+			std::shared_ptr<AsyncDependencyTracker> committed_tracker = nullptr
+	);
 	void abort_async_edits();
 
 	void set_voxel_bounds(Box3i p_box);

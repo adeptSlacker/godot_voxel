@@ -546,6 +546,9 @@ void process_async_edits(
 			// Not sure if worth doing, I don't think tasks can be aborted before even being scheduled.
 			if (edit.task_tracker->is_aborted()) {
 				ZN_PRINT_VERBOSE("Aborted async edit");
+				if (edit.committed_tracker != nullptr) {
+					edit.committed_tracker->abort();
+				}
 				ZN_DELETE(edit.task);
 				continue;
 			}
@@ -553,7 +556,7 @@ void process_async_edits(
 			boxes_to_preload.push_back(edit.box);
 			tasks_to_schedule.push_back(edit.task);
 			state.running_async_edits.push_back( //
-					VoxelLodTerrainUpdateData::RunningAsyncEdit{ edit.task_tracker, edit.box }
+					VoxelLodTerrainUpdateData::RunningAsyncEdit{ edit.task_tracker, edit.box, edit.committed_tracker }
 			);
 		}
 
