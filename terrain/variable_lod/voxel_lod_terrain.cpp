@@ -623,7 +623,12 @@ void VoxelLodTerrain::post_edit_modifiers(Box3i p_voxel_box) {
 #endif
 }
 
-void VoxelLodTerrain::push_async_edit(IThreadedTask *task, Box3i box, std::shared_ptr<AsyncDependencyTracker> tracker) {
+void VoxelLodTerrain::push_async_edit(
+		IThreadedTask *task,
+		Box3i box,
+		std::shared_ptr<AsyncDependencyTracker> tracker,
+		std::shared_ptr<AsyncDependencyTracker> committed_tracker
+) {
 	CRASH_COND(task == nullptr);
 	CRASH_COND(tracker == nullptr);
 
@@ -631,6 +636,7 @@ void VoxelLodTerrain::push_async_edit(IThreadedTask *task, Box3i box, std::share
 	e.box = box;
 	e.task = task;
 	e.task_tracker = tracker;
+	e.committed_tracker = committed_tracker;
 
 	VoxelLodTerrainUpdateData::State &state = _update_data->state;
 	MutexLock lock(state.pending_async_edits_mutex);
@@ -1639,9 +1645,15 @@ void VoxelLodTerrain::apply_main_thread_update_tasks() {
 					// VoxelLodTerrain is mostly for)
 					true
 			);
+			if (e.committed_tracker != nullptr) {
+				e.committed_tracker->post_complete();
+			}
 			return true;
 
 		} else if (e.tracker->is_aborted()) {
+			if (e.committed_tracker != nullptr) {
+				e.committed_tracker->abort();
+			}
 			return true;
 		}
 
@@ -2359,9 +2371,17 @@ void VoxelLodTerrain::abort_async_edits() {
 	for (auto it = state.pending_async_edits.begin(); it != state.pending_async_edits.end(); ++it) {
 		VoxelLodTerrainUpdateData::AsyncEdit &e = *it;
 		CRASH_COND(e.task == nullptr);
+		if (e.committed_tracker != nullptr) {
+			e.committed_tracker->abort();
+		}
 		ZN_DELETE(e.task);
 	}
 	state.pending_async_edits.clear();
+	for (VoxelLodTerrainUpdateData::RunningAsyncEdit &e : state.running_async_edits) {
+		if (e.committed_tracker != nullptr) {
+			e.committed_tracker->abort();
+		}
+	}
 	state.running_async_edits.clear();
 	// Can't cancel edits which are already running on the thread pool,
 	// so the caller of this function must ensure none of them are running, or none will have an effect

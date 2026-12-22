@@ -13,10 +13,13 @@ I try to minimize breaking changes, but there are usually a few in each release 
 - Improvements
     - `VoxelGeneratorGraph`: Editor: added `Select` menu listing all named nodes
     - `VoxelNode`: exposed `save_modified_blocks` rather than having them exclusively on its child classes (PR #909)
+    - `VoxelToolLodTerrain`: added `do_sphere_async_tracked`, which returns a `VoxelSaveCompletionTracker` that completes once the edit is applied and scheduled for saving and remeshing
 
 - Fixes
     - Fixed some cases of very long shutdowns due to generation or meshing tasks not getting cancelled
     - Fixed crash on exit when mesh blocks were still queued for destruction (they pushed tasks to an already destroyed task runner)
+    - Fixed tasks still running at shutdown could use string names and graph node types after they were destroyed
+    - Fixed task priorities and drop distances treating every block further than 1000 units from viewers as exactly 1000 units away. Distant tasks are now ordered by distance, and tasks for areas left far behind are dropped instead of running to completion
     - `VoxelBlockyTypeLibrary`: fixed new types sometimes not getting registered in the ID list, if vacant entries already existed (#891)
     - `VoxelGeneratorGraph`: fixed `use_xz_caching` never skipping any operation (inputs other than X and Z dragged the whole graph into the outer group), and constant fills of skipped operations being applied to the wrong ones once it does
     - `VoxelGeneratorImage`: removed error spam when assigning a new instance to a terrain in the editor before an image was set
@@ -24,6 +27,7 @@ I try to minimize breaking changes, but there are usually a few in each release 
     - `VoxelLodTerrain`: fixed crash with detail normalmaps without octahedral encoding, when using the CPU backend or when using GPU and going near edited terrain (PR #913)
     - `VoxelLodTerrain`: fixed crash `"mesh_block_it != lod.mesh_map_state.map.end()" is false` that could occur in some cases with Clipbox streaming system (#914)
     - `VoxelMeshSDF`: fixed different result between `bake` and `bake_async` when not using floodfill mode (#898)
+    - `VoxelToolLodTerrain`: `do_sphere_async` now computes the sphere relative to the edited blocks like `do_sphere`, so it keeps float precision far from the origin and gives the same result
     - `VoxelStreamRegionFiles`: saving a block no longer moves every block after it in the region file, and a crash while saving can no longer leave the header pointing at moved data
 
 - Breaking changes

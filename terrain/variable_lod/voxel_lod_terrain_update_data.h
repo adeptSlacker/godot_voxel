@@ -282,11 +282,15 @@ struct VoxelLodTerrainUpdateData {
 		IThreadedTask *task;
 		Box3i box;
 		std::shared_ptr<AsyncDependencyTracker> task_tracker;
+		// Optional. Completes once the edit is applied and the main thread has scheduled saving and remeshing of the
+		// edited area (see `VoxelToolLodTerrain::do_sphere_async_tracked`), aborts if the edit never runs.
+		std::shared_ptr<AsyncDependencyTracker> committed_tracker;
 	};
 
 	struct RunningAsyncEdit {
 		std::shared_ptr<AsyncDependencyTracker> tracker;
 		Box3i box;
+		std::shared_ptr<AsyncDependencyTracker> committed_tracker;
 	};
 
 	struct Stats {

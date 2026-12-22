@@ -18,6 +18,7 @@
 #include "voxel/test_curve_range.h"
 #include "voxel/test_edition_funcs.h"
 #include "voxel/test_octree.h"
+#include "voxel/test_priority_dependency.h"
 #include "voxel/test_raycast.h"
 #include "voxel/test_region_file.h"
 #include "voxel/test_simple_generators.h"
@@ -138,6 +139,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_transform_3d_array_zxy);
 	VOXEL_TEST(test_octree_update);
 	VOXEL_TEST(test_octree_find_in_box);
+	VOXEL_TEST(test_priority_dependency_far_distances);
 	VOXEL_TEST(test_get_curve_monotonic_sections);
 	VOXEL_TEST(test_voxel_buffer_create);
 	VOXEL_TEST(test_block_serializer);
@@ -260,6 +262,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_lod_terrain_clipbox_streaming_refinement_only_around_edits);
 	VOXEL_TEST(test_voxel_lod_terrain_octree_streaming_refinement_only_around_edits);
 	VOXEL_TEST(test_voxel_lod_terrain_refinement_benchmark);
+	VOXEL_TEST(test_voxel_lod_terrain_async_sphere_edit_far_from_origin);
 #endif
 
 	print_line("------------ Voxel tests end -------------");

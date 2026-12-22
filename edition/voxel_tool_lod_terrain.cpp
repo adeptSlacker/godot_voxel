@@ -173,7 +173,10 @@ void VoxelToolLodTerrain::do_path(Span<const Vector3> positions, Span<const floa
 template <typename Op_T>
 class VoxelToolAsyncEdit : public IThreadedTask {
 public:
-	VoxelToolAsyncEdit(Op_T op, std::shared_ptr<VoxelData> data) : _op(op), _data(data) {
+	// `center` is the shape's center in world voxels. The operation runs relative to the first block it touches, like
+	// synchronous edits do, so float precision doesn't degrade far from the origin.
+	VoxelToolAsyncEdit(Op_T op, std::shared_ptr<VoxelData> data, Vector3 center) :
+			_op(op), _data(data), _center(center) {
 		_tracker = make_shared_instance<AsyncDependencyTracker>(1);
 	}
 
@@ -195,6 +198,10 @@ public:
 		// TODO May want to fail if not all blocks were found
 		// TODO Need to apply modifiers
 		_data->get_blocks_grid(_op.blocks, _op.box, 0);
+		const Vector3i origin_in_voxels = _op.blocks.get_origin_block_position_in_voxels();
+		_op.shape.center = to_vec3f(_center - to_vec3(origin_in_voxels));
+		_op.box.position -= origin_in_voxels;
+		_op.blocks.use_relative_coordinates();
 		_op();
 		_ran = true;
 		_tracker->post_complete();
@@ -210,10 +217,22 @@ private:
 	// We reference this just to keep map pointers alive
 	std::shared_ptr<VoxelData> _data;
 	std::shared_ptr<AsyncDependencyTracker> _tracker;
+	Vector3 _center;
 };
 
 void VoxelToolLodTerrain::do_sphere_async(Vector3 center, float radius) {
-	ERR_FAIL_COND(_terrain == nullptr);
+	do_sphere_async_tracked(center, radius);
+}
+
+Ref<VoxelSaveCompletionTracker> VoxelToolLodTerrain::do_sphere_async_tracked(Vector3 center, float radius) {
+	ERR_FAIL_COND_V(_terrain == nullptr, Ref<VoxelSaveCompletionTracker>());
+	// The voxels an async edit touches are preloaded first, which only full load mode does. Without it the edit would
+	// never run, and every later async edit would wait for it.
+	ERR_FAIL_COND_V_MSG(
+			!_terrain->is_full_load_mode_enabled(),
+			Ref<VoxelSaveCompletionTracker>(),
+			"Asynchronous edits require full load mode"
+	);
 
 	ops::DoSphere op;
 	op.shape.center = to_vec3f(center);
@@ -228,13 +247,17 @@ void VoxelToolLodTerrain::do_sphere_async(Vector3 center, float radius) {
 
 	if (!is_area_editable(op.box)) {
 		ZN_PRINT_WARNING("Area not editable");
-		return;
+		return Ref<VoxelSaveCompletionTracker>();
 	}
 
 	std::shared_ptr<VoxelData> data = _terrain->get_storage_shared();
 
-	VoxelToolAsyncEdit<ops::DoSphere> *task = ZN_NEW(VoxelToolAsyncEdit<ops::DoSphere>(op, data));
-	_terrain->push_async_edit(task, op.box, task->get_tracker());
+	VoxelToolAsyncEdit<ops::DoSphere> *task = ZN_NEW(VoxelToolAsyncEdit<ops::DoSphere>(op, data, center));
+	// Completes only once the main thread has marked the edited area for saving and remeshing, not when the task
+	// finishes on its thread, so a caller that saves after completion includes the edit.
+	std::shared_ptr<AsyncDependencyTracker> committed = make_shared_instance<AsyncDependencyTracker>(1);
+	_terrain->push_async_edit(task, op.box, task->get_tracker(), committed);
+	return VoxelSaveCompletionTracker::create(committed);
 }
 
 void VoxelToolLodTerrain::copy(
@@ -609,6 +632,7 @@ void VoxelToolLodTerrain::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_voxel_f_interpolated", "position"), &Self::get_voxel_f_interpolated);
 	ClassDB::bind_method(D_METHOD("separate_floating_chunks", "box", "parent_node"), &Self::separate_floating_chunks);
 	ClassDB::bind_method(D_METHOD("do_sphere_async", "center", "radius"), &Self::do_sphere_async);
+	ClassDB::bind_method(D_METHOD("do_sphere_async_tracked", "center", "radius"), &Self::do_sphere_async_tracked);
 #ifdef VOXEL_ENABLE_MESH_SDF
 	ClassDB::bind_method(D_METHOD("stamp_sdf", "mesh_sdf", "transform", "isolevel", "sdf_scale"), &Self::stamp_sdf);
 #endif

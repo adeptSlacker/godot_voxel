@@ -4,6 +4,7 @@
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 
 #include "../../edition/voxel_tool.h"
+#include "../../edition/voxel_tool_lod_terrain.h"
 #include "../../engine/voxel_engine.h"
 #include "../../generators/simple/voxel_generator_flat.h"
 #include "../../meshers/blocky/voxel_blocky_library.h"
@@ -15,6 +16,7 @@
 #include "../../streams/voxel_stream_memory.h"
 #include "../../terrain/fixed_lod/voxel_terrain.h"
 #include "../../terrain/variable_lod/voxel_lod_terrain.h"
+#include "../../terrain/voxel_save_completion_tracker.h"
 #include "../../util/godot/classes/scene_tree.h"
 #include "../../util/godot/classes/time.h"
 #include "../../util/godot/classes/window.h"
@@ -937,6 +939,82 @@ void test_voxel_lod_terrain_refinement_benchmark() {
 	// Refined detail stays around the edit
 	ZN_TEST_ASSERT(refined.visible_blocks_per_lod[0] * 4 <= uniform.visible_blocks_per_lod[0]);
 	ZN_TEST_ASSERT(refined.mesh_blocks < uniform.mesh_blocks);
+}
+
+// Asynchronous sphere edits far from the origin give the same voxels as synchronous ones (both run relative to the
+// first edited block, so float precision doesn't depend on the distance to the origin), and their tracker completes
+// once the edit is committed.
+void test_voxel_lod_terrain_async_sphere_edit_far_from_origin() {
+	if (!can_run_terrain_tests()) {
+		return;
+	}
+	ScopedNode<VoxelLodTerrain> terrain(
+			create_voxel_lod_terrain(VoxelLodTerrain::STREAMING_SYSTEM_LEGACY_OCTREE, false, Ref<VoxelStream>())
+	);
+	// Async edits need full load mode
+	terrain->set_full_load_mode_enabled(true);
+	// Planet-scale coordinates, where a float only resolves about 0.1 voxels
+	const Vector3i far_origin(1 << 20, 0, 0);
+	TestViewer viewer(Vector3(far_origin) + Vector3(0, SURFACE_HEIGHT, 0), 128, false);
+
+	// Two edits with the same position inside their block, two blocks apart
+	const Vector3 offset_in_block(5.37f, SURFACE_HEIGHT + 0.29f, 7.81f);
+	const Vector3 sync_center = Vector3(far_origin) + offset_in_block;
+	const Vector3 async_center = sync_center + Vector3(2 * BLOCK_SIZE, 0, 0);
+	const float radius = 3.3f;
+	const Vector3i extents(6, 6, 6);
+	Box3i area = Box3i::from_center_extents(math::floor_to_int(sync_center), extents);
+	area.merge_with(Box3i::from_center_extents(math::floor_to_int(async_center), extents));
+
+	ZN_TEST_ASSERT_MSG(
+			run_frames_until(*terrain, [&terrain, area]() { return terrain->is_area_meshed(area, 0); }),
+			"LOD terrain did not load around the far viewer in time"
+	);
+
+	Ref<VoxelTool> vt_base = terrain->get_voxel_tool();
+	Ref<VoxelToolLodTerrain> vt = vt_base;
+	ZN_TEST_ASSERT(vt.is_valid());
+	vt->set_mode(VoxelTool::MODE_REMOVE);
+	vt->do_sphere(sync_center, radius);
+
+	Ref<VoxelSaveCompletionTracker> tracker = vt->do_sphere_async_tracked(async_center, radius);
+	ZN_TEST_ASSERT(tracker.is_valid());
+	ZN_TEST_ASSERT_MSG(
+			run_frames_until(*terrain, [&tracker]() { return tracker->is_complete() || tracker->is_aborted(); }),
+			"Async edit did not complete in time"
+	);
+	ZN_TEST_ASSERT(tracker->is_complete());
+	ZN_TEST_ASSERT(!tracker->is_aborted());
+
+	// The edit carved below the surface
+	ZN_TEST_ASSERT(vt->get_voxel_f(math::floor_to_int(async_center) - Vector3i(0, 1, 0)) > 0.f);
+
+	const Vector3i sync_min = math::floor_to_int(sync_center) - extents;
+	const Vector3i async_min = math::floor_to_int(async_center) - extents;
+	const Vector3i size = extents * 2 + Vector3i(1, 1, 1);
+	unsigned int different = 0;
+	Vector3i rpos;
+	for (rpos.z = 0; rpos.z < size.z; ++rpos.z) {
+		for (rpos.y = 0; rpos.y < size.y; ++rpos.y) {
+			for (rpos.x = 0; rpos.x < size.x; ++rpos.x) {
+				const uint64_t sync_raw = vt->get_voxel(sync_min + rpos);
+				const uint64_t async_raw = vt->get_voxel(async_min + rpos);
+				if (sync_raw != async_raw) {
+					++different;
+				}
+			}
+		}
+	}
+	if (different != 0) {
+		ZN_PRINT_ERROR(format("{} voxels differ between the async and sync edits", different));
+	}
+	ZN_TEST_ASSERT(different == 0);
+
+	// Edits that never run abort their tracker
+	Ref<VoxelSaveCompletionTracker> aborted_tracker = vt->do_sphere_async_tracked(async_center, radius);
+	ZN_TEST_ASSERT(aborted_tracker.is_valid());
+	terrain->abort_async_edits();
+	ZN_TEST_ASSERT(aborted_tracker->is_aborted());
 }
 
 } // namespace zylann::voxel::tests
