@@ -15,7 +15,7 @@ permissions:
   contents: write
 
 env:
-  GODOT_BASE_BRANCH: "4.7.2-stable"
+  GODOT_BASE_BRANCH: "4.8-stable"
   RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
