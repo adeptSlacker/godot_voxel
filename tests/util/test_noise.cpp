@@ -1,5 +1,6 @@
 #include "test_noise.h"
 #include "../../util/godot/core/packed_arrays.h"
+#include "../../util/math/vector3d.h"
 #include "../../util/noise/fast_noise_lite/fast_noise_lite.h"
 #include "../../util/noise/fast_noise_lite/fast_noise_lite_range.h"
 #include "../../util/noise/spot_noise_gd.h"
@@ -62,13 +63,15 @@ void test_fnl_open_simplex_2_continuity() {
 	double max_jump = 0.0;
 	for (int line = 0; line < 500; ++line) {
 		// Any set of lines works, as long as they cross many cells in different directions
-		const Vector3 origin(line * 1.37 - 300.0, line * 0.73 + 11.0, line * 2.11 - 90.0);
-		const Vector3 dir = Vector3(Math::sin(line * 1.1), Math::cos(line * 2.3), Math::sin(line * 0.7 + 1.0)).normalized();
+		// Positions are always doubles: in single-precision builds, rounding them would look like jumps.
+		const Vector3d origin(line * 1.37 - 300.0, line * 0.73 + 11.0, line * 2.11 - 90.0);
+		Vector3d dir(Math::sin(line * 1.1), Math::cos(line * 2.3), Math::sin(line * 0.7 + 1.0));
+		dir = dir * (1.0 / Math::sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z));
 		double n0 = 0.0;
 		double n1 = 0.0;
 		double n2 = 0.0;
 		for (int i = 0; i < 2000; ++i) {
-			const Vector3 pos = origin + dir * (i * step);
+			const Vector3d pos = origin + dir * (i * step);
 			const double n = fn.GetNoise<double>(pos.x, pos.y, pos.z);
 			if (i > 2) {
 				// The third difference of a smooth function is tiny at this step, so what remains is a jump
