@@ -228,6 +228,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_instance_generator_max_height_only_keeps_negative_heights);
 	VOXEL_TEST(test_instance_generator_material_filter_without_custom_array);
 #endif
+	VOXEL_TEST(test_fnl_open_simplex_2_continuity);
 	VOXEL_TEST(test_spot_noise);
 	VOXEL_TEST(test_voxel_graph_multiple_function_instances);
 	VOXEL_TEST(test_voxel_graph_issue783);
