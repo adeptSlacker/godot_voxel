@@ -20,6 +20,7 @@ I try to minimize breaking changes, but there are usually a few in each release 
     - Fixed crash on exit when mesh blocks were still queued for destruction (they pushed tasks to an already destroyed task runner)
     - Fixed tasks still running at shutdown could use string names and graph node types after they were destroyed
     - Fixed task priorities and drop distances treating every block further than 1000 units from viewers as exactly 1000 units away. Distant tasks are now ordered by distance, and tasks for areas left far behind are dropped instead of running to completion
+    - `ZN_FastNoiseLite`: fixed small jumps in 3D `OpenSimplex2` noise, which could show up as long straight steps in terrain. Values change by up to 0.006 near the former jumps, on the CPU and in shaders
     - `VoxelBlockyTypeLibrary`: fixed new types sometimes not getting registered in the ID list, if vacant entries already existed (#891)
     - `VoxelGeneratorGraph`: fixed `use_xz_caching` never skipping any operation (inputs other than X and Z dragged the whole graph into the outer group), and constant fills of skipped operations being applied to the wrong ones once it does
     - `VoxelGeneratorImage`: removed error spam when assigning a new instance to a terrain in the editor before an image was set

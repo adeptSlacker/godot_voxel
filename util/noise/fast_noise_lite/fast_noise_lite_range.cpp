@@ -216,8 +216,7 @@ Interval fnl_single_opensimplex2_3d(
 ) {
 	// According to OpenSimplex2 author, the 3D version is supposed to have a max derivative around 4.23718
 	// https://www.wolframalpha.com/input/?i=max+d%2Fdx+32.69428253173828125+*+x+*+%28%280.6-x%5E2%29%5E4%29+from+-0.6+to+0.6
-	// But empiric measures have shown it around 8. Discontinuities do exist in this noise though,
-	// which makes this measuring harder. Use the measured bound: an underestimate makes range analysis unsound.
+	// But empiric measures have shown it around 8, taken when this noise still had discontinuities. Use the measured bound: an underestimate makes range analysis unsound.
 	return get_noise_range_3d(
 			[&fn, seed](real_t x, real_t y, real_t z) { //
 				return fn.SingleOpenSimplex2(seed, x, y, z);

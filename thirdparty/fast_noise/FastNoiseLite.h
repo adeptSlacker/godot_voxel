@@ -1133,6 +1133,34 @@ public:
                 value += (b * b) * (b * b) * GradCoord(seed, i1, j1, k1, x1, y1, z1);
             }
 
+            // <Voxel Tools> The two corners above are the nearest ones, but others can still be within reach of the
+            // kernel. Upstream leaves them out, so the noise jumps where the nearest corners change. `b` is the
+            // largest of the weights below, so nothing is added unless the second largest is positive, and the
+            // result is unchanged everywhere else.
+            const float wx = 2 * ax0 - 1;
+            const float wy = 2 * ay0 - 1;
+            const float wz = 2 * az0 - 1;
+            const float wMid = FastMax(FastMin(wx, wy), FastMin(FastMax(wx, wy), wz));
+            if (a + wMid > 0)
+            {
+                const int nearest = (ax0 >= ay0 && ax0 >= az0) ? 1 : ((ay0 > ax0 && ay0 >= az0) ? 2 : 4);
+                // Each bit steps to the neighbour along one axis. All three at once is never within reach.
+                for (int m = 1; m < 7; m++)
+                {
+                    const int mx = m & 1;
+                    const int my = (m >> 1) & 1;
+                    const int mz = m >> 2;
+                    const float c = a + mx * wx + my * wy + mz * wz;
+                    if (m != nearest && c > 0)
+                    {
+                        value += (c * c) * (c * c) * GradCoord(seed,
+                            i - mx * xNSign * PrimeX, j - my * yNSign * PrimeY, k - mz * zNSign * PrimeZ,
+                            x0 + mx * xNSign, y0 + my * yNSign, z0 + mz * zNSign);
+                    }
+                }
+            }
+            // </Voxel Tools>
+
             if (l == 1) break;
 
             ax0 = 0.5f - ax0;
